@@ -1,6 +1,10 @@
 import Foundation
 
 enum BrowserNavigationPolicy {
+    static func allowsNewWindow(_ url: URL, isLinkActivated: Bool, isDownload: Bool) -> Bool {
+        isLinkActivated && !isDownload && BrowserAddress.isBrowsableURL(url)
+    }
+
     static func allows(_ url: URL, isMainFrame: Bool, sourceURL: URL?) -> Bool {
         if BrowserAddress.isBrowsableURL(url) { return true }
         if url.absoluteString == "about:blank" { return true }

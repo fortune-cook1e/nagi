@@ -12,6 +12,8 @@ struct BookmarkDraft: Identifiable {
 
 struct BrowserView: View {
     let browser: BrowserModel
+    let tabCount: Int
+    var onShowTabs: () -> Void
     @State private var addressState = BrowserAddressBarState()
     @State private var path: [BrowserDestination] = []
     @State private var draft: BookmarkDraft?
@@ -48,7 +50,7 @@ struct BrowserView: View {
                             .padding(8).allowsHitTesting(false)
                     }
                 }
-                if browser.hasPage && !browser.showingHome { navigationBar }
+                navigationBar
             }
             .background(NagiStyle.background)
             .toolbar(.hidden, for: .navigationBar)
@@ -182,19 +184,14 @@ struct BrowserView: View {
             Spacer(minLength: 0)
             browserButton("house", label: "浏览器首页") { browser.goHome(); editingAddress = false }
             Spacer(minLength: 0)
-            if browser.hasVideoCandidate {
-                Button { browser.attemptNativePlayback() } label: {
-                    Group {
-                        if browser.isPreparingNativePlayback { ProgressView().tint(.white) }
-                        else { Image(systemName: "play.rectangle.fill") }
-                    }
-                    .frame(width: 44, height: 44)
-                    .foregroundStyle(NagiStyle.accent)
-                }
-                .disabled(browser.isPreparingNativePlayback)
-                .accessibilityLabel("用 Nagi 播放")
-                Spacer(minLength: 0)
+            Button(action: onShowTabs) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4).strokeBorder(lineWidth: 1.5).frame(width: 22, height: 22)
+                    Text("\(tabCount)").font(.system(size: 11, weight: .medium)).monospacedDigit()
+                }.frame(width: 44, height: 44)
             }
+            .accessibilityLabel("查看 \(tabCount) 个标签页")
+            Spacer(minLength: 0)
             Menu {
                 if let url = browser.url, !browser.showingHome {
                     Button(browser.store.bookmark(for: url) == nil ? "收藏当前网页" : "编辑当前收藏", systemImage: "star") {
@@ -208,9 +205,19 @@ struct BrowserView: View {
                     .frame(width: 44, height: 44)
             }.accessibilityLabel("收藏")
             Spacer(minLength: 0)
-            browserButton("clock", label: "历史记录") { path.append(.history) }
+            Button { browser.attemptNativePlayback() } label: {
+                Group {
+                    if browser.isPreparingNativePlayback { ProgressView().tint(.white) }
+                    else { Image(systemName: "play.rectangle.fill") }
+                }
+                .frame(width: 44, height: 44)
+                .foregroundStyle(NagiStyle.accent)
+            }
+            .disabled(!browser.hasVideoCandidate || browser.isPreparingNativePlayback)
+            .opacity(browser.hasVideoCandidate ? 1 : 0.3)
+            .accessibilityLabel("用 Nagi 播放")
         }
-        .foregroundStyle(.white).padding(.horizontal, 16)
+        .foregroundStyle(.white).padding(.horizontal, 12)
         .background(NagiStyle.background)
         .overlay(alignment: .top) { Divider() }
     }

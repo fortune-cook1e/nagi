@@ -614,6 +614,111 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(source.startPosition, 42)
     }
 
+    func testBrowserTabsCapAtTenWithoutReplacingAnyTab() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json"))
+        for _ in 0..<9 { XCTAssertNotNil(session.add()) }
+        let before = session.tabs
+        let selected = session.selectedID
+        XCTAssertNil(session.add())
+        XCTAssertEqual(session.tabs, before)
+        XCTAssertEqual(session.selectedID, selected)
+        XCTAssertEqual(session.tabs.count, 10)
+    }
+
+    func testBrowserTabsOnlyRetainCurrentAndMostRecentlyVisitedPage() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json"))
+        let first = session.selectedID
+        let second = try XCTUnwrap(session.add())
+        let third = try XCTUnwrap(session.add())
+        XCTAssertEqual(session.residentIDs, [third, second])
+        session.select(first)
+        XCTAssertEqual(session.residentIDs, [first, third])
+        session.releaseBackgroundPages()
+        XCTAssertEqual(session.residentIDs, [first])
+        XCTAssertEqual(session.tabs.count, 3)
+        session.select(UUID())
+        XCTAssertEqual(session.selectedID, first)
+    }
+
+    func testClosingTabsSelectsLeftNeighborAndLastTabBecomesHome() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json"))
+        let first = session.selectedID
+        let second = try XCTUnwrap(session.add())
+        let third = try XCTUnwrap(session.add())
+        session.close(second)
+        XCTAssertEqual(session.selectedID, third)
+        session.close(third)
+        XCTAssertEqual(session.selectedID, first)
+        let right = try XCTUnwrap(session.add())
+        session.select(first)
+        session.close(first)
+        XCTAssertEqual(session.selectedID, right)
+        session.update(id: right, url: URL(string: "https://example.com"), title: "Example")
+        session.close(right)
+        XCTAssertEqual(session.tabs.count, 1)
+        XCTAssertNil(session.tabs.first?.url)
+        XCTAssertNotEqual(session.selectedID, right)
+        XCTAssertEqual(session.residentIDs, [session.selectedID])
+    }
+
+    func testBrowserTabsRestoreMetadataAndLoadOnlySelectedPage() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("tabs.json")
+        let session = BrowserTabSession(fileURL: file)
+        let first = session.selectedID
+        session.update(id: first, url: URL(string: "https://example.com/first"), title: "First")
+        let second = try XCTUnwrap(session.add())
+        session.update(id: second, url: URL(string: "https://example.com/second"), title: "Second")
+        let restored = BrowserTabSession(fileURL: file)
+        XCTAssertEqual(restored.tabs, session.tabs)
+        XCTAssertEqual(restored.selectedID, second)
+        XCTAssertEqual(restored.residentIDs, [second])
+        restored.update(id: second, url: nil, title: "")
+        XCTAssertNil(BrowserTabSession(fileURL: file).tabs.last?.url)
+    }
+
+    func testBrowserTabsPreserveCorruptDataAndRejectUnsafeRestoration() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("tabs.json")
+        let invalid = Data("broken".utf8)
+        try invalid.write(to: file)
+        let session = BrowserTabSession(fileURL: file)
+        XCTAssertNotNil(session.errorMessage)
+        XCTAssertEqual(session.tabs.count, 1)
+        _ = session.add()
+        XCTAssertEqual(try Data(contentsOf: file), invalid)
+        let safeFile = directory.appendingPathComponent("safe.json")
+        let safe = BrowserTabSession(fileURL: safeFile)
+        safe.update(id: safe.selectedID, url: URL(string: "file:///private/video.mp4"), title: "Unsafe")
+        XCTAssertNil(safe.tabs.first?.url)
+        let id = UUID().uuidString
+        let unsafeSnapshot: [String: Any] = ["tabs": [["id": id, "url": "file:///private/a", "title": "Unsafe"]], "selectedID": id]
+        let unsafeData = try JSONSerialization.data(withJSONObject: unsafeSnapshot)
+        try unsafeData.write(to: safeFile)
+        let restored = BrowserTabSession(fileURL: safeFile)
+        XCTAssertNotNil(restored.errorMessage)
+        XCTAssertNil(restored.tabs.first?.url)
+        _ = restored.add()
+        XCTAssertEqual(try Data(contentsOf: safeFile), unsafeData)
+    }
+
+    func testBrowserNewWindowsRequireAnExplicitLinkAndSafeDestination() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com"))
+        XCTAssertTrue(BrowserNavigationPolicy.allowsNewWindow(url, isLinkActivated: true, isDownload: false))
+        XCTAssertFalse(BrowserNavigationPolicy.allowsNewWindow(url, isLinkActivated: false, isDownload: false))
+        XCTAssertFalse(BrowserNavigationPolicy.allowsNewWindow(url, isLinkActivated: true, isDownload: true))
+        XCTAssertFalse(BrowserNavigationPolicy.allowsNewWindow(URL(string: "file:///tmp/a")!, isLinkActivated: true, isDownload: false))
+    }
+
     func testBrowserBookmarksPersistAndShortcutRemovalKeepsBookmark() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -842,6 +947,42 @@ final class VideoFileStoreTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
     }
+
+    #if canImport(UIKit)
+    func testBrowserTabPagesAreLazyBoundedAndDisposedOnEviction() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tabs = BrowserTabsModel(store: BrowserStore(fileURL: directory.appendingPathComponent("library.json")),
+                                    session: BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json")))
+        XCTAssertTrue(tabs.pages.isEmpty)
+        tabs.setActive(true)
+        let firstID = tabs.session.selectedID
+        let firstPage = try XCTUnwrap(tabs.current)
+        tabs.add()
+        let secondID = tabs.session.selectedID
+        XCTAssertEqual(tabs.pages.count, 2)
+        tabs.add()
+        XCTAssertEqual(tabs.pages.count, 2)
+        XCTAssertNil(tabs.pages[firstID])
+        XCTAssertNil(firstPage.webView.navigationDelegate)
+        XCTAssertNil(firstPage.webView.uiDelegate)
+        XCTAssertNil(firstPage.onStateChanged)
+        let selectedPage = try XCTUnwrap(tabs.current)
+        tabs.showOverview()
+        tabs.handleMemoryWarning()
+        XCTAssertEqual(tabs.pages.count, 1)
+        XCTAssertTrue(tabs.current === selectedPage)
+        XCTAssertTrue(tabs.showingOverview)
+        tabs.select(secondID)
+        XCTAssertFalse(tabs.showingOverview)
+        XCTAssertEqual(tabs.pages.count, 2)
+        XCTAssertFalse(tabs.current === selectedPage)
+        tabs.close(secondID)
+        XCTAssertEqual(tabs.session.selectedID, firstID)
+        XCTAssertNil(tabs.pages[secondID])
+        tabs.setActive(false)
+    }
+    #endif
 
     #if canImport(UIKit)
     func testTrackTouchCommitsItsOwnValueEvenWithAnUnchangedBinding() {

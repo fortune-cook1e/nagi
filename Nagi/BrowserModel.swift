@@ -6,6 +6,8 @@ import WebKit
 @Observable
 final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     let store: BrowserStore
+    @ObservationIgnored var onStateChanged: ((BrowserModel) -> Void)?
+    @ObservationIgnored var onNewWindow: ((WKWebViewConfiguration, URL) -> WKWebView?)?
     @ObservationIgnored let webView: WKWebView
     private(set) var url: URL?
     private(set) var title = ""
@@ -44,9 +46,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     var hasVideoCandidate: Bool { !showingHome && detectedVideos.values.contains { $0.candidate.area > 0 } }
     var isPreparingNativePlayback: Bool { handoff.token != nil && nativeSession == nil }
 
-    init(store: BrowserStore) {
+    init(store: BrowserStore, configuration: WKWebViewConfiguration = WKWebViewConfiguration()) {
         self.store = store
-        let configuration = WKWebViewConfiguration()
+        // A new window inherits WebKit's configuration, but owns its own bridge.
+        configuration.userContentController = WKUserContentController()
         configuration.allowsInlineMediaPlayback = true
         configuration.preferences.isElementFullscreenEnabled = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
@@ -57,6 +60,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         configuration.userContentController.add(bridge, contentWorld: .defaultClient, name: "nagiVideo")
         configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.source,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
+        webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -95,9 +99,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         navigationNotice = nil
         updateMediaState()
         webView.load(URLRequest(url: url))
+        onStateChanged?(self)
     }
     func goBack() {
-        if showingHome && hasPage { showingHome = false; updateMediaState() }
+        if showingHome && hasPage { showingHome = false; updateMediaState(); onStateChanged?(self) }
         else { webView.goBack() }
     }
     func goForward() { webView.goForward() }
@@ -107,6 +112,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         showingHome = true
         navigationNotice = nil
         updateMediaState()
+        onStateChanged?(self)
     }
     func reload() {
         if loadFailed, let requestedURL { open(requestedURL) }
@@ -132,6 +138,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         isLoading = webView.isLoading
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
+        onStateChanged?(self)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -147,7 +154,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             if mainFrame && navigationAction.navigationType == .linkActivated { navigationNotice = "暂不支持下载。" }
             return .cancel
         }
-        if mainFrame { requestedURL = url }
+        if navigationAction.targetFrame?.isMainFrame == true { requestedURL = url }
         return .allow
     }
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
@@ -159,13 +166,38 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if navigationAction.targetFrame == nil, let url = navigationAction.request.url,
-           !navigationAction.shouldPerformDownload,
-           BrowserNavigationPolicy.allows(url, isMainFrame: true, sourceURL: originURL(for: navigationAction.sourceFrame)) {
-            loadPage(url)
-        }
-        return nil
+        guard active, !showingHome, navigationAction.targetFrame == nil,
+              let url = navigationAction.request.url,
+              BrowserNavigationPolicy.allowsNewWindow(url,
+                isLinkActivated: navigationAction.navigationType == .linkActivated,
+                isDownload: navigationAction.shouldPerformDownload) else { return nil }
+        return onNewWindow?(configuration, url)
     }
+    // WebKit will load the request returned from createWebViewWith, so do not load twice.
+    func prepareNewWindow(url: URL) {
+        requestedURL = url
+        showingHome = false
+        isLoading = true
+        updateMediaState()
+        onStateChanged?(self)
+    }
+
+    func dispose() {
+        onStateChanged = nil
+        onNewWindow = nil
+        active = false
+        cancelPreparation()
+        updateMediaState()
+        webView.stopLoading()
+        observations.removeAll()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "nagiVideo", contentWorld: .defaultClient)
+        webView.configuration.userContentController.removeAllUserScripts()
+        detectedVideos.removeAll()
+        webView.loadHTMLString("", baseURL: nil)
+    }
+
     private func originURL(for frame: WKFrameInfo) -> URL? {
         let origin = frame.securityOrigin
         guard origin.protocol == "https", !origin.host.isEmpty else { return nil }

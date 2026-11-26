@@ -1,20 +1,19 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     private enum Tab { case videos, browser }
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = Tab.videos
     @State private var library = LibraryModel()
-    @State private var browser: BrowserModel
-
-    init() { _browser = State(initialValue: BrowserModel(store: BrowserStore())) }
+    @State private var browser = BrowserTabsModel()
 
     var body: some View {
         TabView(selection: $selection) {
             LibraryView(library: library, isActive: selection == .videos)
                 .tabItem { Label("视频", systemImage: "play.rectangle") }
                 .tag(Tab.videos)
-            BrowserView(browser: browser)
+            BrowserTabsView(tabs: browser, library: library)
                 .tabItem { Label("浏览器", systemImage: "globe") }
                 .tag(Tab.browser)
         }
@@ -26,10 +25,8 @@ struct RootView: View {
             if phase == .background { library.closePrivate(preservePlayback: true) }
             updateBrowserActivity()
         }
-        .fullScreenCover(item: $browser.nativeSession, onDismiss: { browser.finishNativePlayback() }) { session in
-            PlaybackView(webSession: session, library: library) { position, failed in
-                browser.recordNativeExit(position: position, failed: failed)
-            }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            browser.handleMemoryWarning()
         }
         .onOpenURL { url in
             selection = .videos
