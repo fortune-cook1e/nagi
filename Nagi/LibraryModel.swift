@@ -8,6 +8,12 @@ final class LibraryModel {
     let vault = PrivateVault()
     let history = PlaybackHistory()
     private var activeImports = 0
+    private var trashGeneration = 0
+    var trashedVideos: [TrashedVideo] = []
+    private(set) var trashUnlocked = false
+    var showingTrash = false
+    var trashBusy = false
+    var storageRevision = 0
     var videos: [VideoFile] = []
     var privateVideos: [VideoFile] = []
     var showingPrivate = false
@@ -58,6 +64,7 @@ final class LibraryModel {
             if preservePlayback { suspendedPrivateVideo = currentVideo }
             self.currentVideo = nil
         }
+        closeTrash()
         vault.lock()
         showingPrivate = false
         privateVideos = []
@@ -80,11 +87,92 @@ final class LibraryModel {
 
     func delete(_ video: VideoFile) async {
         do {
-            try await store.delete(video)
-            history.remove(video)
+            let trashed = try await store.delete(video)
+            history.transfer(from: video, to: trashed.video)
+            storageRevision += 1
             await refresh()
-            notice = "已删除视频"
+            notice = "已移入回收站"
         } catch { errorMessage = "无法删除视频，请刷新列表后重试。" }
+    }
+
+    func openTrash() async {
+        guard vault.isUnlocked else { return }
+        let generation = trashGeneration
+        let authentication = vault.generation
+        do {
+            await store.setTrashAccess(true, generation: generation)
+            let files = try await store.scanTrash()
+            guard generation == trashGeneration, authentication == vault.generation, vault.isUnlocked else { return }
+            trashedVideos = files
+            trashUnlocked = true
+            showingTrash = true
+        } catch {
+            if generation == trashGeneration { closeTrash(); errorMessage = "无法读取回收站，视频文件已保留。" }
+        }
+    }
+
+    func closeTrash() {
+        trashGeneration += 1
+        trashUnlocked = false
+        showingTrash = false
+        trashedVideos = []
+        let generation = trashGeneration
+        Task { await store.setTrashAccess(false, generation: generation) }
+    }
+
+    func restore(_ item: TrashedVideo) async {
+        guard trashUnlocked, !trashBusy else { return }
+        trashBusy = true
+        defer { trashBusy = false }
+        do {
+            let restored = try await store.restore(item)
+            history.transfer(from: item.video, to: restored)
+            trashedVideos.removeAll { $0.id == item.id }
+            storageRevision += 1
+            await refresh()
+            showingPrivate = false
+            notice = "已恢复到普通列表"
+        } catch { errorMessage = "恢复失败，视频仍保留在回收站。请检查设备空间后重试。" }
+    }
+
+    func permanentlyDelete(_ item: TrashedVideo) async {
+        guard trashUnlocked, !trashBusy else { return }
+        trashBusy = true
+        defer { trashBusy = false }
+        do {
+            try await store.permanentlyDelete(item)
+            history.remove(item.video)
+            trashedVideos.removeAll { $0.id == item.id }
+            storageRevision += 1
+            notice = "已永久删除"
+        } catch { errorMessage = "永久删除失败，项目仍保留在回收站，请重试。" }
+    }
+
+    func emptyTrash() async {
+        guard trashUnlocked, !trashBusy else { return }
+        trashBusy = true
+        defer { trashBusy = false }
+        do {
+            let report = try await store.emptyTrash()
+            applyTrashCleanup(report)
+            trashedVideos.removeAll { report.removedIDs.contains($0.id) }
+            if report.failedCount > 0 { errorMessage = "部分视频未能删除，失败项目仍保留在回收站，请重试。" }
+            else { notice = "回收站已清空" }
+        } catch { errorMessage = "清空失败，回收站中的文件已保留。" }
+    }
+
+    func cleanupExpiredTrash() async {
+        do {
+            let report = try await store.cleanupExpiredTrash()
+            applyTrashCleanup(report)
+            trashedVideos.removeAll { report.removedIDs.contains($0.id) }
+            if report.failedCount > 0 { errorMessage = "部分到期视频未能清理，将在下次打开 App 时重试。" }
+        } catch { errorMessage = "无法清理到期视频，文件已保留，请稍后重试。" }
+    }
+
+    private func applyTrashCleanup(_ result: TrashCleanupResult) {
+        history.removeTrashRecords(result.removedIDs)
+        if !result.removedIDs.isEmpty { storageRevision += 1 }
     }
 
     func importVideos(_ urls: [URL]) async {

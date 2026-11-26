@@ -7,6 +7,8 @@ struct SettingsView: View {
     @State private var request: PrivateAccessPurpose?
     @State private var storageSummary: VideoStorageSummary?
     @State private var storageFailed = false
+    @State private var pendingTrash = false
+    @State private var accessSucceeded = false
 
     var body: some View {
         NavigationStack {
@@ -21,13 +23,25 @@ struct SettingsView: View {
                     } else if let storageSummary {
                         LabeledContent("视频总数", value: "\(storageSummary.count) 个")
                         LabeledContent("视频占用空间", value: storageSummary.totalBytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: storageSummary.totalBytes, countStyle: .file))
+                        Button {
+                            pendingTrash = true
+                            accessSucceeded = false
+                            request = library.vault.hasPIN ? .trashUnlock : .trashSetup
+                        } label: {
+                            LabeledContent("回收站占用", value: storageSummary.trashBytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: storageSummary.trashBytes, countStyle: .file))
+                        }.foregroundStyle(.white)
+                        if storageSummary.systemTrashBytes > 0 {
+                            LabeledContent("系统最近删除", value: ByteCountFormatter.string(fromByteCount: storageSummary.systemTrashBytes, countStyle: .file))
+                            Text("在「文件 → 浏览 → 最近删除」中清理。这部分由系统管理，不在 Nagi 回收站内。")
+                                .font(.footnote).foregroundStyle(NagiStyle.secondary)
+                        }
                     } else {
                         ProgressView("正在统计…")
                     }
                 } header: {
                     Text("存储空间")
                 } footer: {
-                    Text("包含普通与私密视频，仅统计视频文件大小，不含 App 程序和缓存。")
+                    Text("普通与私密视频合计，回收站单独统计，不含程序和缓存。")
                 }
                 Section {
                     Toggle("启用私密空间", isOn: Binding(
@@ -67,14 +81,22 @@ struct SettingsView: View {
         .preferredColorScheme(.dark)
         .tint(NagiStyle.accent)
         .task(id: library.videos + library.privateVideos) { await refreshStorage() }
+        .task(id: library.storageRevision) { await refreshStorage() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await refreshStorage() } }
         }
         .sheet(item: $request, onDismiss: {
-            if !library.vault.enabled { library.closePrivate() }
+            if pendingTrash {
+                pendingTrash = false
+                let succeeded = accessSucceeded
+                accessSucceeded = false
+                if succeeded { Task { await library.openTrash() } }
+            } else if !library.vault.enabled { library.closePrivate() }
         }) { purpose in
-            PrivateAccessView(vault: library.vault, purpose: purpose)
+            PrivateAccessView(vault: library.vault, purpose: purpose) { accessSucceeded = true }
         }
+        .fullScreenCover(isPresented: Binding(get: { library.showingTrash }, set: { if !$0 { library.closeTrash() } }),
+                         onDismiss: library.closeTrash) { TrashView(library: library) }
     }
 
     private func refreshStorage() async {

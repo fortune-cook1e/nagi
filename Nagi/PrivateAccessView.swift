@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PrivateAccessPurpose: String, Identifiable {
-    case setup, unlock, changePIN, enable, disable
+    case setup, unlock, changePIN, enable, disable, trashSetup, trashUnlock
     var id: String { rawValue }
 }
 
@@ -15,7 +15,9 @@ struct PrivateAccessView: View {
     @State private var resetAuthorized = false
     @State private var busy = false
     @FocusState private var focused: Bool
-    private var creating: Bool { purpose == .setup || resetAuthorized }
+    private var isTrash: Bool { purpose == .trashSetup || purpose == .trashUnlock }
+    private var biometricReason: String { isTrash ? "解锁 Nagi 的回收站" : "解锁 Nagi 的私密空间" }
+    private var creating: Bool { purpose == .setup || purpose == .trashSetup || resetAuthorized }
 
     var body: some View {
         VStack(spacing: 22) {
@@ -55,11 +57,11 @@ struct PrivateAccessView: View {
                 }
                 .buttonStyle(.bordered).controlSize(.large).disabled(busy)
             }
-            if purpose == .unlock && !creating {
+            if (purpose == .unlock || purpose == .trashUnlock) && !creating {
                 Button("忘记密码？使用 Face ID 重设") {
                     Task {
                         busy = true
-                        if await vault.unlockWithBiometrics() { resetAuthorized = true; firstPIN = nil; pin = "" }
+                        if await vault.unlockWithBiometrics(reason: biometricReason) { resetAuthorized = true; firstPIN = nil; pin = "" }
                         busy = false
                     }
                 }
@@ -79,13 +81,14 @@ struct PrivateAccessView: View {
         .onDisappear { if vault.isAuthenticating { vault.lock() } }
         .task {
             vault.errorMessage = nil
-            if purpose == .unlock && vault.faceEnabled { await biometrics() }
+            if (purpose == .unlock || purpose == .trashUnlock) && vault.faceEnabled { await biometrics() }
         }
     }
 
     private var title: String {
-        if creating { return firstPIN == nil ? "设置私密密码" : "确认私密密码" }
+        if creating { return firstPIN == nil ? (isTrash ? "设置四位密码" : "设置私密密码") : (isTrash ? "确认四位密码" : "确认私密密码") }
         switch purpose {
+        case .trashUnlock: return "解锁回收站"
         case .changePIN: return "重设私密密码"
         case .disable: return "关闭私密空间"
         case .enable: return "重新开启私密空间"
@@ -97,7 +100,7 @@ struct PrivateAccessView: View {
         if creating {
             if firstPIN == nil { firstPIN = pin; pin = ""; vault.errorMessage = nil; return }
             guard firstPIN == pin else { vault.errorMessage = "两次密码不一致，请重新确认。"; pin = ""; return }
-            do { try vault.configure(pin: pin); finish() }
+            do { try vault.configure(pin: pin, enablePrivate: !isTrash); finish() }
             catch { vault.errorMessage = (error as? LocalizedError)?.errorDescription ?? "无法保存密码。" }
         } else if vault.unlock(pin: pin) { finish() }
         else { pin = "" }
@@ -106,7 +109,7 @@ struct PrivateAccessView: View {
     private func biometrics() async {
         busy = true
         focused = false
-        if await vault.unlockWithBiometrics() {
+        if await vault.unlockWithBiometrics(reason: biometricReason) {
             if purpose == .changePIN { resetAuthorized = true; firstPIN = nil; pin = "" }
             else { finish() }
         }

@@ -20,9 +20,12 @@ struct RootView: View {
         .toolbarBackground(NagiStyle.background, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .onAppear { updateBrowserActivity() }
+        .task { await library.cleanupExpiredTrash() }
         .onChange(of: selection) { _, _ in updateBrowserActivity() }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active && library.showingTrash { library.closeTrash() }
             if phase == .background { library.closePrivate(preservePlayback: true) }
+            if phase == .active { Task { await library.cleanupExpiredTrash() } }
             updateBrowserActivity()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in

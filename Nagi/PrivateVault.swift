@@ -33,14 +33,14 @@ final class PrivateVault {
         }
     }
 
-    func configure(pin: String) throws {
+    func configure(pin: String, enablePrivate: Bool = true) throws {
         guard storageAvailable else { throw VaultError.storage }
         let newCredential = try PINCredential(pin: pin)
         try writeCredential(newCredential)
         credential = newCredential
-        setEnabled(true)
+        if enablePrivate { setEnabled(true); entryVisible = true }
+        else { defaults.set(enabled, forKey: "vault.enabled") }
         isUnlocked = true
-        entryVisible = true
     }
 
     func unlock(pin: String) -> Bool {
@@ -58,7 +58,7 @@ final class PrivateVault {
         }
     }
 
-    func unlockWithBiometrics() async -> Bool {
+    func unlockWithBiometrics(reason: String = "解锁 Nagi 的私密空间") async -> Bool {
         guard hasPIN, !isAuthenticating else { return false }
         let request = LAContext()
         request.localizedFallbackTitle = ""
@@ -72,7 +72,7 @@ final class PrivateVault {
         isAuthenticating = true
         defer { context = nil; isAuthenticating = false }
         do {
-            let success = try await request.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "解锁 Nagi 的私密空间")
+            let success = try await request.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
             guard success, generation == requestGeneration else { return false }
             isUnlocked = true
             errorMessage = nil

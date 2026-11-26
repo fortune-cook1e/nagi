@@ -26,11 +26,11 @@ struct SwipeVideoRow: View {
             }
             .tint(NagiStyle.accent)
         }
-        .alert("删除视频？", isPresented: $confirmingDelete) {
+        .alert("移入回收站？", isPresented: $confirmingDelete) {
             Button("取消", role: .cancel) {}
-            Button("删除", role: .destructive, action: delete)
+            Button("移入回收站", role: .destructive, action: delete)
         } message: {
-            Text("将删除「\(video.title)」，此操作无法撤销。")
+            Text("「\(video.title)」将保留 7 天，期间可从回收站恢复。")
         }
     }
 }

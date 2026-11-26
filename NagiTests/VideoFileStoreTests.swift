@@ -156,6 +156,201 @@ final class VideoFileStoreTests: XCTestCase {
         }
     }
 
+    func testTrashMovesBytesAndRestoresPrivateVideoToPublicWithoutOverwriting() async throws {
+        try await withStore { directory, _, store in
+            let source = directory.appendingPathComponent("same.mp4")
+            let bytes = Data("private-video".utf8)
+            try bytes.write(to: source)
+            let files = try await store.scan()
+            let moved = try await store.move(XCTUnwrap(files.first), toPrivate: true)
+            await store.setPrivateAccess(true)
+            let deletedAt = Date(timeIntervalSince1970: 1000)
+            let trashed = try await store.delete(moved, now: deletedAt)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: moved.url.path))
+            XCTAssertEqual(try Data(contentsOf: trashed.video.url), bytes)
+            XCTAssertEqual(trashed.deletedAt, deletedAt)
+            XCTAssertEqual(trashed.originalName, "same.mp4")
+            await store.setTrashAccess(true)
+            let listed = try await store.scanTrash()
+            XCTAssertEqual(listed, [trashed])
+            try Data("existing".utf8).write(to: source)
+            let restored = try await store.restore(trashed)
+            XCTAssertFalse(restored.isPrivate)
+            XCTAssertEqual(restored.url.lastPathComponent, "same (1).mp4")
+            XCTAssertEqual(try Data(contentsOf: restored.url), bytes)
+            XCTAssertEqual(try Data(contentsOf: source), Data("existing".utf8))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: trashed.video.url.path))
+            let remaining = try await store.scanTrash()
+            XCTAssertTrue(remaining.isEmpty)
+        }
+    }
+
+    func testAllTrashAccessRequiresUnlockButAggregateStorageDoesNot() async throws {
+        try await withStore { directory, _, store in
+            let source = directory.appendingPathComponent("public.mp4")
+            try Data("video".utf8).write(to: source)
+            let files = try await store.scan()
+            let trashed = try await store.delete(XCTUnwrap(files.first))
+            do { _ = try await store.scanTrash(); XCTFail("Locked trash metadata exposed") } catch {}
+            do { _ = try await store.restore(trashed); XCTFail("Locked trash restored") } catch {}
+            do { try await store.permanentlyDelete(trashed); XCTFail("Locked trash deleted") } catch {}
+            do { _ = try await store.emptyTrash(); XCTFail("Locked trash emptied") } catch {}
+            let summary = try await store.storageSummary()
+            XCTAssertEqual(summary.count, 0)
+            XCTAssertEqual(summary.trashCount, 1)
+            XCTAssertEqual(summary.trashBytes, 5)
+            XCTAssertEqual(try Data(contentsOf: trashed.video.url), Data("video".utf8))
+            await store.setTrashAccess(true, generation: 20)
+            await store.setTrashAccess(false, generation: 19)
+            let stillOpen = try await store.scanTrash()
+            XCTAssertEqual(stillOpen.count, 1)
+            await store.setTrashAccess(false, generation: 21)
+            await store.setTrashAccess(true, generation: 20)
+            do { _ = try await store.scanTrash(); XCTFail("Stale authentication reopened trash") } catch {}
+        }
+    }
+
+    func testTrashExpiresAtSevenDaysFromDeletionWithoutUnlocking() async throws {
+        try await withStore { directory, _, store in
+            let source = directory.appendingPathComponent("old.mp4")
+            try Data("old".utf8).write(to: source)
+            try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: source.path)
+            let now = Date(timeIntervalSince1970: 1_000_000)
+            let files = try await store.scan()
+            let old = try await store.delete(XCTUnwrap(files.first), now: now)
+            try Data("new".utf8).write(to: source)
+            let next = try await store.scan()
+            let recent = try await store.delete(XCTUnwrap(next.first), now: now.addingTimeInterval(60))
+            let before = try await store.cleanupExpiredTrash(now: now.addingTimeInterval(7 * 86400 - 1))
+            XCTAssertTrue(before.removedIDs.isEmpty)
+            let atDeadline = try await store.cleanupExpiredTrash(now: now.addingTimeInterval(7 * 86400))
+            XCTAssertEqual(atDeadline.removedIDs, [old.id])
+            XCTAssertEqual(atDeadline.failedCount, 0)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: old.video.url.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: recent.video.url.path))
+            do { _ = try await store.scanTrash(); XCTFail("Cleanup must not unlock trash") } catch {}
+        }
+    }
+
+    func testTrashEmptyKeepsFailedFilesAndDetectsNoOpDeletion() async throws {
+        try await withStore { directory, _, _ in
+            let parent = directory.deletingLastPathComponent()
+            let store = VideoFileStore(directory: directory, privateDirectory: parent.appendingPathComponent("Private"),
+                removeTrashFile: { url in
+                    if try Data(contentsOf: url) == Data("blocked".utf8) { throw CocoaError(.fileWriteNoPermission) }
+                    try FileManager.default.removeItem(at: url)
+                })
+            for (name, content) in [("a.mp4", "good"), ("b.mp4", "blocked")] {
+                try Data(content.utf8).write(to: directory.appendingPathComponent(name))
+            }
+            let files = try await store.scan()
+            for video in files { try await store.delete(video) }
+            await store.setTrashAccess(true)
+            let report = try await store.emptyTrash()
+            XCTAssertEqual(report.removedIDs.count, 1)
+            XCTAssertEqual(report.failedCount, 1)
+            let retained = try await store.scanTrash()
+            XCTAssertEqual(retained.count, 1)
+            XCTAssertEqual(try Data(contentsOf: XCTUnwrap(retained.first).video.url), Data("blocked".utf8))
+            let noop = VideoFileStore(directory: directory, privateDirectory: parent.appendingPathComponent("Private"),
+                                      removeTrashFile: { _ in })
+            await noop.setTrashAccess(true)
+            let stillThere = try await noop.emptyTrash()
+            XCTAssertTrue(stillThere.removedIDs.isEmpty)
+            XCTAssertEqual(stillThere.failedCount, 1)
+        }
+    }
+
+    func testSuccessfulTrashClearRemovesFilesAndTheirHistoryFromDisk() async throws {
+        try await withStore { directory, _, store in
+            let suite = "trash-clear-" + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let history = PlaybackHistory(defaults: defaults)
+            for name in ["a.mp4", "b.mp4"] { try Data("video".utf8).write(to: directory.appendingPathComponent(name)) }
+            let files = try await store.scan()
+            var removed: [TrashedVideo] = []
+            for file in files {
+                history.save(file, position: 20, duration: 100)
+                let item = try await store.delete(file)
+                history.transfer(from: file, to: item.video)
+                removed.append(item)
+            }
+            await store.setTrashAccess(true)
+            let report = try await store.emptyTrash()
+            history.removeTrashRecords(report.removedIDs)
+            XCTAssertEqual(report.removedIDs.count, 2)
+            XCTAssertEqual(report.failedCount, 0)
+            for item in removed {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: item.video.url.path))
+                XCTAssertFalse(FileManager.default.fileExists(atPath: item.video.url.deletingLastPathComponent().path))
+                XCTAssertNil(PlaybackHistory(defaults: defaults).fraction(for: item.video))
+            }
+            let summary = try await store.storageSummary()
+            XCTAssertEqual(summary.trashBytes, 0)
+            XCTAssertEqual(summary.trashCount, 0)
+        }
+    }
+
+    func testTrashFailurePreservesSourceAndRejectsUnsafeRestoreMetadata() async throws {
+        try await withStore { directory, _, store in
+            let source = directory.appendingPathComponent("keep.mp4")
+            try Data("keep".utf8).write(to: source)
+            let blocker = directory.deletingLastPathComponent().appendingPathComponent("blocker")
+            try Data("not-directory".utf8).write(to: blocker)
+            let failedStore = VideoFileStore(directory: directory, privateDirectory: directory.appendingPathComponent("Private"),
+                                             trashDirectory: blocker)
+            let files = try await store.scan()
+            do { try await failedStore.delete(XCTUnwrap(files.first)); XCTFail("Invalid trash destination accepted") } catch {}
+            XCTAssertEqual(try Data(contentsOf: source), Data("keep".utf8))
+            let trashed = try await store.delete(XCTUnwrap(files.first))
+            let record = trashed.video.url.deletingLastPathComponent().appendingPathComponent("record.json")
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
+            json["originalName"] = "../outside.mp4"
+            try JSONSerialization.data(withJSONObject: json).write(to: record)
+            await store.setTrashAccess(true)
+            do { _ = try await store.restore(trashed); XCTFail("Traversal metadata accepted") } catch {}
+            XCTAssertEqual(try Data(contentsOf: trashed.video.url), Data("keep".utf8))
+        }
+    }
+
+    func testTrashHistorySurvivesReloadAndRestoreToOrdinaryList() async throws {
+        try await withStore { directory, _, store in
+            let suite = "trash-history-" + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let history = PlaybackHistory(defaults: defaults)
+            try Data("video".utf8).write(to: directory.appendingPathComponent("a.mp4"))
+            let files = try await store.scan()
+            let video = try XCTUnwrap(files.first)
+            history.save(video, position: 25, duration: 100)
+            let item = try await store.delete(video)
+            history.transfer(from: video, to: item.video)
+            let reloaded = PlaybackHistory(defaults: defaults)
+            XCTAssertEqual(reloaded.position(for: item.video), 25)
+            await store.setTrashAccess(true)
+            let restored = try await store.restore(item)
+            reloaded.transfer(from: item.video, to: restored)
+            XCTAssertEqual(PlaybackHistory(defaults: defaults).position(for: restored), 25)
+        }
+    }
+
+    func testSystemTrashIsCountedSeparatelyAndNeverEmptiedByNagi() async throws {
+        try await withStore { directory, _, store in
+            let systemTrash = directory.appendingPathComponent(".Trash", isDirectory: true)
+            try FileManager.default.createDirectory(at: systemTrash, withIntermediateDirectories: true)
+            let old = systemTrash.appendingPathComponent("old.mp4")
+            try Data("system-trash".utf8).write(to: old)
+            let summary = try await store.storageSummary()
+            XCTAssertEqual(summary.systemTrashBytes, 12)
+            XCTAssertEqual(summary.trashCount, 0)
+            await store.setTrashAccess(true)
+            _ = try await store.emptyTrash()
+            _ = try await store.cleanupExpiredTrash(now: .distantFuture)
+            XCTAssertEqual(try Data(contentsOf: old), Data("system-trash".utf8))
+        }
+    }
+
     func testPINPersistsVerificationAndRateLimitsWrongAttempts() throws {
         let now = Date(timeIntervalSince1970: 1000)
         var credential = try PINCredential(pin: "1234")
@@ -296,7 +491,7 @@ final class VideoFileStoreTests: XCTestCase {
 
             try await store.delete(publicVideo)
             let afterDelete = try await store.storageSummary()
-            XCTAssertEqual(afterDelete, VideoStorageSummary(count: 1, totalBytes: 5))
+            XCTAssertEqual(afterDelete, VideoStorageSummary(count: 1, totalBytes: 5, trashCount: 1, trashBytes: 3))
         }
     }
 

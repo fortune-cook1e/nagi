@@ -10,6 +10,7 @@ struct LibraryView: View {
     @State private var accessPurpose: PrivateAccessPurpose?
     @State private var accessSucceeded = false
     @State private var pendingMove: VideoFile?
+    @State private var pendingTrash = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,6 +82,10 @@ struct LibraryView: View {
                 PlaybackView(video: video, library: library, onShake: shake)
             }
         }
+        .fullScreenCover(isPresented: Binding(
+            get: { library.showingTrash && !showingSettings },
+            set: { if !$0 { library.closeTrash() } }
+        ), onDismiss: library.closeTrash) { TrashView(library: library) }
         .sheet(isPresented: $showingSettings) { SettingsView(library: library) }
         .sheet(item: $accessPurpose, onDismiss: finishAccess) { purpose in
             PrivateAccessView(vault: library.vault, purpose: purpose) { accessSucceeded = true }
@@ -93,7 +98,7 @@ struct LibraryView: View {
             }
         }
         .alert("操作未完成", isPresented: Binding(
-            get: { library.errorMessage != nil },
+            get: { library.errorMessage != nil && !library.showingTrash },
             set: { if !$0 { library.errorMessage = nil } }
         )) {
             Button("知道了", role: .cancel) { library.errorMessage = nil }
@@ -146,6 +151,13 @@ struct LibraryView: View {
             }
             .disabled(library.isImporting)
             .accessibilityLabel("导入 MP4 视频")
+            Button {
+                pendingTrash = true
+                accessSucceeded = false
+                accessPurpose = library.vault.hasPIN ? .trashUnlock : .trashSetup
+            } label: {
+                Image(systemName: "trash").frame(width: 44, height: 44)
+            }.foregroundStyle(.white).accessibilityLabel("回收站")
             Button { showingSettings = true } label: {
                 Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
             }.foregroundStyle(.white).accessibilityLabel("设置")
@@ -226,6 +238,13 @@ struct LibraryView: View {
     }
 
     private func finishAccess() {
+        if pendingTrash {
+            pendingTrash = false
+            let succeeded = accessSucceeded
+            accessSucceeded = false
+            if succeeded { Task { await library.openTrash() } }
+            return
+        }
         guard accessSucceeded else { pendingMove = nil; library.suspendedPrivateVideo = nil; return }
         accessSucceeded = false
         Task {

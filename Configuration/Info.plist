@@ -32,6 +32,6 @@
 		</dict>
 	</array>
 	<key>NSFaceIDUsageDescription</key>
-	<string>使用 Face ID 解锁你的私密视频，或验证身份后重设私密密码。</string>
+	<string>使用 Face ID 解锁私密空间和回收站，或验证身份后重设四位密码。</string>
 </dict>
 </plist>

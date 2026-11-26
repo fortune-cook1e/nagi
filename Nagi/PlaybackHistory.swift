@@ -41,6 +41,12 @@ final class PlaybackHistory {
         persist()
     }
 
+    func removeTrashRecords(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        for id in ids { records.removeValue(forKey: "public/" + id.uuidString + ".mp4") }
+        persist()
+    }
+
     private func persist() {
         if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: key) }
     }

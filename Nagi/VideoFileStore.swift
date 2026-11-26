@@ -13,6 +13,24 @@ struct VideoFile: Identifiable, Equatable, Sendable {
 struct VideoStorageSummary: Equatable, Sendable {
     let count: Int
     let totalBytes: Int64
+    var trashCount: Int = 0
+    var trashBytes: Int64 = 0
+    var systemTrashBytes: Int64 = 0
+}
+
+struct TrashedVideo: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let video: VideoFile
+    let originalName: String
+    let deletedAt: Date
+    var title: String { URL(fileURLWithPath: originalName).deletingPathExtension().lastPathComponent }
+    var expiresAt: Date { deletedAt.addingTimeInterval(7 * 86400) }
+    func remainingDays(at now: Date = .now) -> Int { Int(ceil(min(max(expiresAt.timeIntervalSince(now), 0), 7 * 86400) / 86400)) }
+}
+
+struct TrashCleanupResult: Sendable {
+    var removedIDs: [UUID] = []
+    var failedCount = 0
 }
 
 actor VideoFileStore {
@@ -21,13 +39,25 @@ actor VideoFileStore {
         case locked
     }
 
+    private struct TrashRecord: Codable {
+        let id: UUID
+        let originalName: String
+        let deletedAt: Date
+    }
     private var privateAccess = false
+    private var trashAccess = false
+    private var trashAccessGeneration = 0
+    private let removeTrashFile: @Sendable (URL) throws -> Void
+    let trashDirectory: URL
     let privateDirectory: URL
     let directory: URL
 
-    init(directory: URL, privateDirectory: URL? = nil) {
+    init(directory: URL, privateDirectory: URL? = nil, trashDirectory: URL? = nil,
+         removeTrashFile: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) {
         self.directory = directory.standardizedFileURL
         self.privateDirectory = (privateDirectory ?? URL.applicationSupportDirectory.appendingPathComponent("PrivateVideos")).standardizedFileURL
+        self.trashDirectory = (trashDirectory ?? self.privateDirectory.deletingLastPathComponent().appendingPathComponent("TrashVideos")).standardizedFileURL
+        self.removeTrashFile = removeTrashFile
     }
 
     func storageSummary() throws -> VideoStorageSummary {
@@ -40,7 +70,10 @@ actor VideoFileStore {
             bytes += files.reduce(Int64(0)) { $0 + $1.size }
         }
         // Only aggregate values leave the store; this does not grant access to private files.
-        return VideoStorageSummary(count: count, totalBytes: bytes)
+        let trash = try readTrash()
+        return VideoStorageSummary(count: count, totalBytes: bytes, trashCount: trash.count,
+                                   trashBytes: trash.reduce(0) { $0 + $1.video.size },
+                                   systemTrashBytes: try Self.byteCount(in: directory.appendingPathComponent(".Trash")))
     }
 
     func setPrivateAccess(_ allowed: Bool) { privateAccess = allowed }
@@ -67,9 +100,154 @@ actor VideoFileStore {
         return moved
     }
 
-    func delete(_ video: VideoFile) throws {
+    @discardableResult
+    func delete(_ video: VideoFile, now: Date = .now) throws -> TrashedVideo {
         try validateManagedFile(video)
-        try FileManager.default.removeItem(at: video.url)
+        try FileManager.default.createDirectory(at: trashDirectory, withIntermediateDirectories: true)
+        try validateTrashRoot()
+        let record = TrashRecord(id: UUID(), originalName: video.url.lastPathComponent, deletedAt: now)
+        let folder = trashDirectory.appendingPathComponent(record.id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let target = folder.appendingPathComponent(record.id.uuidString + ".mp4")
+        do {
+            #if os(iOS)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: folder.path)
+            #endif
+            // Commit metadata before moving the only copy. A crash before the move leaves an empty entry.
+            try JSONEncoder().encode(record).write(to: folder.appendingPathComponent("record.json"), options: .atomic)
+            try FileManager.default.moveItem(at: video.url, to: target)
+            #if os(iOS)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: target.path)
+            #endif
+        } catch {
+            if FileManager.default.fileExists(atPath: target.path) {
+                // If rollback itself fails, retain the recorded file for recovery; never remove its directory.
+                try? FileManager.default.moveItem(at: target, to: video.url)
+            }
+            if !FileManager.default.fileExists(atPath: target.path) { try? FileManager.default.removeItem(at: folder) }
+            throw error
+        }
+        return TrashedVideo(id: record.id, video: try Self.videoFile(at: target),
+                            originalName: record.originalName, deletedAt: record.deletedAt)
+    }
+
+    func setTrashAccess(_ allowed: Bool, generation: Int? = nil) {
+        if let generation {
+            guard generation >= trashAccessGeneration else { return }
+            trashAccessGeneration = generation
+        }
+        trashAccess = allowed
+    }
+
+    func scanTrash() throws -> [TrashedVideo] {
+        guard trashAccess else { throw ImportError.locked }
+        return try readTrash()
+    }
+
+    func restore(_ item: TrashedVideo) throws -> VideoFile {
+        guard trashAccess else { throw ImportError.locked }
+        let stored = try managedTrashItem(id: item.id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let target = Self.uniqueDestination(for: stored.originalName, in: directory)
+        try FileManager.default.moveItem(at: stored.video.url, to: target)
+        removeEmptyTrashEntry(stored)
+        return try Self.videoFile(at: target)
+    }
+
+    func permanentlyDelete(_ item: TrashedVideo) throws {
+        guard trashAccess else { throw ImportError.locked }
+        try purge(try managedTrashItem(id: item.id))
+    }
+
+    func emptyTrash() throws -> TrashCleanupResult {
+        guard trashAccess else { throw ImportError.locked }
+        return purge(try readTrash())
+    }
+
+    // Expiry is maintenance, not a grant to inspect protected metadata.
+    func cleanupExpiredTrash(now: Date = .now) throws -> TrashCleanupResult {
+        purge(try readTrash().filter { $0.expiresAt <= now })
+    }
+
+    private func purge(_ items: [TrashedVideo]) -> TrashCleanupResult {
+        var result = TrashCleanupResult()
+        for item in items {
+            do { try purge(item); result.removedIDs.append(item.id) }
+            catch { result.failedCount += 1 }
+        }
+        return result
+    }
+
+    private func purge(_ item: TrashedVideo) throws {
+        try removeTrashFile(item.video.url)
+        guard !FileManager.default.fileExists(atPath: item.video.url.path) else { throw CocoaError(.fileWriteUnknown) }
+        removeEmptyTrashEntry(item)
+    }
+
+    private func removeEmptyTrashEntry(_ item: TrashedVideo) {
+        let folder = item.video.url.deletingLastPathComponent()
+        // Only our own metadata is discarded. Unexpected files are left untouched.
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent("record.json"))
+        if (try? FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty) == true {
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    private func managedTrashItem(id: UUID) throws -> TrashedVideo {
+        guard let item = try readTrash().first(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
+        return item
+    }
+
+    private func validateTrashRoot() throws {
+        let values = try trashDirectory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw ImportError.unsupportedFile }
+    }
+
+    private func readTrash() throws -> [TrashedVideo] {
+        guard FileManager.default.fileExists(atPath: trashDirectory.path) else { return [] }
+        try validateTrashRoot()
+        let folders = try FileManager.default.contentsOfDirectory(at: trashDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        var items: [TrashedVideo] = []
+        for folder in folders {
+            guard UUID(uuidString: folder.lastPathComponent) != nil else { continue }
+            let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else { throw ImportError.unsupportedFile }
+            let recordURL = folder.appendingPathComponent("record.json")
+            let recordValues = try recordURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard recordValues.isRegularFile == true, recordValues.isSymbolicLink != true else { throw ImportError.unsupportedFile }
+            let record = try JSONDecoder().decode(TrashRecord.self, from: Data(contentsOf: recordURL))
+            guard record.id.uuidString == folder.lastPathComponent,
+                  record.originalName == URL(fileURLWithPath: record.originalName).lastPathComponent,
+                  !record.originalName.contains("/"), !record.originalName.hasPrefix("."),
+                  URL(fileURLWithPath: record.originalName).pathExtension.lowercased() == "mp4",
+                  record.deletedAt.timeIntervalSince1970.isFinite else { throw ImportError.unsupportedFile }
+            let media = folder.appendingPathComponent(record.id.uuidString + ".mp4")
+            guard FileManager.default.fileExists(atPath: media.path) else { continue }
+            items.append(TrashedVideo(id: record.id, video: try Self.videoFile(at: media),
+                                      originalName: record.originalName, deletedAt: record.deletedAt))
+        }
+        return items.sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    private static func byteCount(in folder: URL) throws -> Int64 {
+        guard FileManager.default.fileExists(atPath: folder.path) else { return 0 }
+        let root = try folder.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard root.isDirectory == true, root.isSymbolicLink != true else { return 0 }
+        var bytes: Int64 = 0
+        var enumerationError: Error?
+        guard let enumerator = FileManager.default.enumerator(at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey], errorHandler: { _, error in
+                enumerationError = error
+                return false
+            }) else { throw CocoaError(.fileReadUnknown) }
+        for case let file as URL in enumerator {
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            if values.isSymbolicLink == true { enumerator.skipDescendants(); continue }
+            if values.isRegularFile == true { bytes += Int64(values.fileSize ?? 0) }
+        }
+        if let enumerationError { throw enumerationError }
+        return bytes
     }
 
     private func validateManagedFile(_ video: VideoFile) throws {

@@ -4,6 +4,8 @@ import SwiftUI
 struct VideoRow: View {
     let video: VideoFile
     var progress: Double? = nil
+    var displayTitle: String? = nil
+    var footer: String? = nil
     @State private var thumbnail: CGImage?
     @State private var duration: Double?
 
@@ -38,7 +40,7 @@ struct VideoRow: View {
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(video.title)
+                Text(displayTitle ?? video.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .lineLimit(2)
@@ -46,6 +48,9 @@ struct VideoRow: View {
                 Text(ByteCountFormatter.string(fromByteCount: video.size, countStyle: .file))
                     .font(.caption)
                     .foregroundStyle(NagiStyle.secondary)
+                if let footer {
+                    Text(footer).font(.caption).foregroundStyle(NagiStyle.secondary)
+                }
                 if let progress {
                     ProgressView(value: progress)
                         .tint(NagiStyle.accent)
@@ -57,7 +62,7 @@ struct VideoRow: View {
         .padding(.vertical, 18)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("播放 \(video.title)")
+        .accessibilityLabel(displayTitle ?? "播放 \(video.title)")
         .accessibilityValue(duration.map(NagiStyle.timestamp) ?? "")
         .task(id: video) {
             thumbnail = nil
