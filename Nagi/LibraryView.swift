@@ -3,9 +3,9 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @State private var library = LibraryModel()
+    let library: LibraryModel
+    var isActive = true
     @State private var showingImporter = false
-    @State private var openRow: URL?
     @State private var showingSettings = false
     @State private var accessPurpose: PrivateAccessPurpose?
     @State private var accessSucceeded = false
@@ -29,7 +29,7 @@ struct LibraryView: View {
             }
             if library.isLoading && library.displayedVideos.isEmpty {
                 Spacer()
-                ProgressView("正在读取视频")
+                ProgressView().accessibilityLabel("正在读取视频")
                     .foregroundStyle(NagiStyle.secondary)
                 Spacer()
             } else if library.displayedVideos.isEmpty {
@@ -43,7 +43,7 @@ struct LibraryView: View {
             if library.isImporting {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("正在导入，请稍候…")
+                    Text("导入中…")
                         .font(.footnote)
                 }
                 .padding()
@@ -73,11 +73,13 @@ struct LibraryView: View {
                 library.errorMessage = "无法打开所选文件，请重试。"
             }
         }
-        .onOpenURL { url in
-            Task { await library.importVideos([url]) }
-        }
-        .fullScreenCover(item: $library.currentVideo) { video in
-            PlaybackView(video: video, history: library.history, onShake: shake)
+        .fullScreenCover(isPresented: Binding(
+            get: { library.currentVideo != nil },
+            set: { if !$0 { library.currentVideo = nil } }
+        )) {
+            if let video = library.currentVideo {
+                PlaybackView(video: video, library: library, onShake: shake)
+            }
         }
         .sheet(isPresented: $showingSettings) { SettingsView(library: library) }
         .sheet(item: $accessPurpose, onDismiss: finishAccess) { purpose in
@@ -98,7 +100,12 @@ struct LibraryView: View {
         } message: {
             Text(library.errorMessage ?? "")
         }
-        .task { await library.refresh() }
+        .task(id: isActive) {
+            guard isActive else { return }
+            await library.refresh()
+            guard !Task.isCancelled else { return }
+            resumePrivatePlaybackIfNeeded()
+        }
         .task(id: library.notice) {
             guard library.notice != nil else { return }
             do {
@@ -107,10 +114,9 @@ struct LibraryView: View {
             } catch { }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background { library.closePrivate(preservePlayback: true) }
-            if phase == .active {
+            if phase == .active && isActive {
                 Task { await library.refresh() }
-                if library.suspendedPrivateVideo != nil { accessSucceeded = false; accessPurpose = .unlock }
+                resumePrivatePlaybackIfNeeded()
             }
         }
     }
@@ -118,24 +124,15 @@ struct LibraryView: View {
     private var header: some View {
         HStack(alignment: .center) {
             if library.showingPrivate {
-                Button { library.showingPrivate = false; openRow = nil } label: {
+                Button { library.showingPrivate = false } label: {
                     Image(systemName: "chevron.left").frame(width: 36, height: 44)
                 }.accessibilityLabel("返回普通视频")
             }
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text(library.showingPrivate ? "私密空间" : "Nagi")
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                        .font(.system(size: 34, weight: .medium, design: .rounded))
-                    Circle()
-                        .fill(NagiStyle.accent)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                }
-                Text(library.showingPrivate ? "离开 App 后自动上锁" : "凪 · 离线播放器")
-                    .font(.caption)
-                    .tracking(2)
+            if library.showingPrivate {
+                Image(systemName: "lock.fill")
+                    .font(.subheadline)
                     .foregroundStyle(NagiStyle.secondary)
+                    .accessibilityLabel("私密空间")
             }
             Spacer()
             Button {
@@ -154,28 +151,29 @@ struct LibraryView: View {
             }.foregroundStyle(.white).accessibilityLabel("设置")
         }
         .padding(.horizontal, 24)
-        .padding(.top, 18)
-        .padding(.bottom, 24)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
     }
 
     private var emptyLibrary: some View {
         VStack(spacing: 18) {
             Spacer()
-            Image(systemName: "play.rectangle")
+            Image(systemName: library.showingPrivate ? "lock.rectangle" : "play.rectangle")
                 .font(.system(size: 48, weight: .ultraLight))
                 .foregroundStyle(NagiStyle.accent)
                 .accessibilityHidden(true)
             Text(library.showingPrivate ? "还没有私密视频" : "还没有视频")
                 .font(.title3.weight(.medium))
-            Text(library.showingPrivate ? "在普通列表中向左滑动视频，选择「设为私密」。" : "选择本地 MP4 视频，\n或将视频放入「文件」中的 Nagi 目录。")
-                .font(.subheadline)
-                .foregroundStyle(NagiStyle.secondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(5)
+            if library.showingPrivate {
+                Text("左滑视频可移入")
+                    .font(.subheadline).foregroundStyle(NagiStyle.secondary)
+            }
             Button {
-                showingImporter = true
+                if library.showingPrivate { library.showingPrivate = false }
+                else { showingImporter = true }
             } label: {
-                Label("选择 MP4 视频", systemImage: "plus")
+                Label(library.showingPrivate ? "选择视频" : "导入视频",
+                      systemImage: library.showingPrivate ? "rectangle.stack" : "plus")
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)
@@ -185,45 +183,41 @@ struct LibraryView: View {
             .disabled(library.isImporting)
             .padding(.top, 6)
             Spacer()
-            storageNote
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
     }
 
     private var videoList: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                HStack {
-                    Text(library.showingPrivate ? "私密视频" : "我的视频")
-                        .font(.title3.weight(.medium))
-                    Spacer()
-                    Text("\(library.displayedVideos.count) 个视频")
-                        .font(.caption)
-                        .foregroundStyle(NagiStyle.secondary)
-                }
-                .padding(.bottom, 10)
-
-                ForEach(library.displayedVideos) { video in
-                    SwipeVideoRow(video: video, progress: library.history.fraction(for: video), openRow: $openRow) {
-                        library.currentVideo = video
-                    } move: {
-                        if library.vault.enabled { Task { await library.move(video) } }
-                        else {
-                            pendingMove = video
-                            accessSucceeded = false
-                            accessPurpose = library.vault.hasPIN ? .enable : .setup
-                        }
-                    } delete: {
-                        Task { await library.delete(video) }
+        List {
+            ForEach(library.displayedVideos) { video in
+                SwipeVideoRow(video: video, progress: library.history.fraction(for: video)) {
+                    library.currentVideo = video
+                } move: {
+                    if library.vault.enabled { Task { await library.move(video) } }
+                    else {
+                        pendingMove = video
+                        accessSucceeded = false
+                        accessPurpose = library.vault.hasPIN ? .enable : .setup
                     }
-                    Divider().overlay(.white.opacity(0.025))
+                } delete: {
+                    Task { await library.delete(video) }
                 }
-                storageNote.padding(.top, 22)
+                .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
+                .listRowBackground(NagiStyle.background)
+                .listRowSeparatorTint(.white.opacity(0.08))
             }
-            .padding(.horizontal, 24)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(NagiStyle.background)
         .refreshable { await library.refresh() }
+    }
+
+    private func resumePrivatePlaybackIfNeeded() {
+        guard isActive, scenePhase == .active, library.suspendedPrivateVideo != nil else { return }
+        accessSucceeded = false
+        accessPurpose = .unlock
     }
 
     private func requestPrivate() {
@@ -252,17 +246,10 @@ struct LibraryView: View {
         guard library.vault.enabled else { library.notice = "可在设置中开启私密空间"; return }
         library.vault.entryVisible.toggle()
     }
-
-    private var storageNote: some View {
-        Label(library.showingPrivate ? "私密视频不显示在「文件」App 中" : "左滑视频可设为私密或删除", systemImage: library.showingPrivate ? "lock.shield" : "hand.draw")
-            .font(.caption2)
-            .foregroundStyle(NagiStyle.secondary)
-            .padding(.bottom, 24)
-    }
 }
 
 #Preview {
-    LibraryView()
+    LibraryView(library: LibraryModel())
         .preferredColorScheme(.dark)
         .tint(NagiStyle.accent)
 }

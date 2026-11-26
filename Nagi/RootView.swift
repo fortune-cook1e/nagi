@@ -1,0 +1,42 @@
+import SwiftUI
+
+struct RootView: View {
+    private enum Tab { case videos, browser }
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var selection = Tab.videos
+    @State private var library = LibraryModel()
+    @State private var browser: BrowserModel
+
+    init() { _browser = State(initialValue: BrowserModel(store: BrowserStore())) }
+
+    var body: some View {
+        TabView(selection: $selection) {
+            LibraryView(library: library, isActive: selection == .videos)
+                .tabItem { Label("视频", systemImage: "play.rectangle") }
+                .tag(Tab.videos)
+            BrowserView(browser: browser)
+                .tabItem { Label("浏览器", systemImage: "globe") }
+                .tag(Tab.browser)
+        }
+        .toolbarBackground(NagiStyle.background, for: .tabBar)
+        .toolbarBackground(.visible, for: .tabBar)
+        .onAppear { updateBrowserActivity() }
+        .onChange(of: selection) { _, _ in updateBrowserActivity() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { library.closePrivate(preservePlayback: true) }
+            updateBrowserActivity()
+        }
+        .fullScreenCover(item: $browser.nativeSession, onDismiss: { browser.finishNativePlayback() }) { session in
+            PlaybackView(webSession: session, library: library) { position, failed in
+                browser.recordNativeExit(position: position, failed: failed)
+            }
+        }
+        .onOpenURL { url in
+            selection = .videos
+            Task { await library.importVideos([url]) }
+        }
+    }
+    private func updateBrowserActivity() {
+        browser.setActive(selection == .browser && scenePhase == .active)
+    }
+}

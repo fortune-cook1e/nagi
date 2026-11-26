@@ -6,21 +6,25 @@ enum VideoDisplayMode: String, CaseIterable, Identifiable {
     case fit = "适应", fill = "填充", stretch = "拉伸", wide = "16:9", classic = "4:3"
     var id: String { rawValue }
 }
-private enum PlayerMenu: String, Identifiable { case speed, display; var id: String { rawValue } }
+private enum PlayerMenu: String, Identifiable { case speed, display, playlist; var id: String { rawValue } }
 
 struct PlaybackView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var playback: PlaybackModel
+    @State private var scrubPreview: ScrubPreviewModel
+    let library: LibraryModel
     var onShake: () -> Void
-    @State private var controls = true
-    @State private var controlsGeneration = 0
+    private var onWebFinish: ((Double, Bool) -> Void)? = nil
+    @State private var controlsState = PlaybackControlsState()
     @State private var menu: PlayerMenu?
     @State private var displayMode = VideoDisplayMode.fit
     @State private var landscape = false
     @State private var dismissal = PlaybackDismissal()
     @State private var viewportIsPortrait = true
     @State private var feedback: String?
+    @State private var skipFeedback = PlaybackSkipFeedback()
     @State private var dragStart: Double?
     @State private var dragAxis: Bool?
     @State private var brightnessStart: CGFloat = 0.5
@@ -29,9 +33,25 @@ struct PlaybackView: View {
     @State private var originalBrightness: CGFloat?
     @State private var suppressTapUntil = Date.distantPast
 
-    init(video: VideoFile, history: PlaybackHistory, onShake: @escaping () -> Void) {
-        _playback = State(initialValue: PlaybackModel(video: video, history: history))
+    init(video: VideoFile, library: LibraryModel, onShake: @escaping () -> Void) {
+        self.library = library
+        _scrubPreview = State(initialValue: ScrubPreviewModel(videoURL: video.url))
+        _playback = State(initialValue: PlaybackModel(video: video, history: library.history))
         self.onShake = onShake
+    }
+
+    init(webSession: WebPlaybackSession, library: LibraryModel, onFinish: @escaping (Double, Bool) -> Void) {
+        self.library = library
+        _scrubPreview = State(initialValue: ScrubPreviewModel(asset: webSession.source.asset))
+        _playback = State(initialValue: PlaybackModel(source: webSession.source, history: library.history))
+        onShake = {}
+        onWebFinish = onFinish
+    }
+
+    private var isWebPlayback: Bool { playback.source.localVideo == nil }
+    private var returnLabel: String { isWebPlayback ? "返回网页" : "返回视频列表" }
+    private var playlistVideos: [VideoFile] {
+        playback.source.localVideo.map { library.playlist(for: $0) } ?? []
     }
 
     var body: some View {
@@ -66,31 +86,58 @@ struct PlaybackView: View {
         .background(SystemVolumeSlider(level: requestedVolume).frame(width: 1, height: 1).opacity(0.01).accessibilityHidden(true))
         .onAppear {
             originalBrightness = ScreenOrientation.scene?.screen.brightness
+            landscape = false
             ScreenOrientation.set(landscape: false)
         }
-        .task {
-            playback.isAppActive = scenePhase == .active
-            await playback.run()
+        .task(id: ObjectIdentifier(playback)) {
+            let session = playback
+            session.isAppActive = scenePhase == .active
+            await session.run()
         }
-        .task(id: controlsGeneration) {
-            guard controls, playback.isPlaying, menu == nil else { return }
+        .task(id: controlsState.revision) {
+            guard controlsState.canAutoHide(isPlaying: playback.isPlaying, isScrubbing: playback.isScrubbing,
+                                            hasMenu: menu != nil) else { return }
+            let revision = controlsState.revision
             do {
                 try await Task.sleep(for: .seconds(3))
-                if playback.isPlaying && !playback.isScrubbing && menu == nil { controls = false }
+                guard !Task.isCancelled else { return }
+                _ = controlsState.attemptAutoHide(revision: revision, isPlaying: playback.isPlaying,
+                                                 isScrubbing: playback.isScrubbing, hasMenu: menu != nil)
+            } catch { }
+        }
+        .task(id: skipFeedback.revision) {
+            guard skipFeedback.isVisible else { return }
+            let revision = skipFeedback.revision
+            do {
+                try await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, revision == skipFeedback.revision else { return }
+                skipFeedback.clear()
             } catch { }
         }
         .task(id: playback.resumeNotice) {
             guard playback.resumeNotice else { return }
             do { try await Task.sleep(for: .seconds(4)); playback.resumeNotice = false } catch { }
         }
+        .onChange(of: playback.errorMessage) { _, message in
+            if isWebPlayback && message != nil { close() }
+        }
+        .onChange(of: playback.position) { _, position in
+            if scrubPreview.isVisible { scrubPreview.request(at: position, duration: playback.duration) }
+        }
+        .onChange(of: playback.isScrubbing) { _, scrubbing in
+            if !scrubbing && controlsState.isVisible { controlsState.restartAutoHide() }
+        }
         .onChange(of: playback.isPlaying) { _, playing in
             UIApplication.shared.isIdleTimerDisabled = playing
-            showControls()
+            if controlsState.isVisible { controlsState.restartAutoHide() }
+            else if !playing && !playback.isScrubbing { showControls() }
         }
         .onChange(of: scenePhase) { _, phase in
             playback.isAppActive = phase == .active
             if phase != .active {
-                playback.pause(); controls = true
+                scrubPreview.clear()
+                skipFeedback.clear()
+                playback.pause(); controlsState.show(); menu = nil
                 suppressTapUntil = .distantPast; feedback = nil; dragStart = nil; dragAxis = nil
             }
         }
@@ -99,21 +146,39 @@ struct PlaybackView: View {
         }
         .onChange(of: menu) { _, _ in showControls() }
         .overlay {
-            if let menu {
+            GeometryReader { geometry in
                 ZStack(alignment: .bottom) {
-                    Color.black.opacity(0.45).ignoresSafeArea().onTapGesture { self.menu = nil }
-                    playerPanel(menu)
+                    if let menu {
+                        Color.black.opacity(0.45)
+                            .ignoresSafeArea()
+                            .onTapGesture { self.menu = nil }
+                            .transition(.opacity)
+                            .zIndex(0)
+                        if menu == .playlist {
+                            playlistPanel(maxHeight: geometry.size.height * 0.7)
+                                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                                .zIndex(1)
+                        } else {
+                            playerPanel(menu)
+                                .zIndex(1)
+                        }
+                    }
                 }
+                .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0.08),
+                           value: menu == .playlist)
+                .allowsHitTesting(menu != nil)
             }
         }
         .onDisappear {
+            scrubPreview.clear()
             playback.stop()
+            onWebFinish?(playback.position, playback.errorMessage != nil)
             UIApplication.shared.isIdleTimerDisabled = false
             if let originalBrightness { ScreenOrientation.scene?.screen.brightness = originalBrightness }
             if ScreenOrientation.allowed != .portrait { ScreenOrientation.set(landscape: false) }
         }
         .overlay {
-            if scenePhase != .active && playback.video.isPrivate {
+            if scenePhase != .active && playback.source.isPrivate {
                 Color.black.ignoresSafeArea().overlay(Image(systemName: "lock.fill").font(.largeTitle))
             }
         }
@@ -122,49 +187,59 @@ struct PlaybackView: View {
     private func playerCanvas(size: CGSize, safeArea: EdgeInsets) -> some View {
         ZStack {
             Color.black
-            PlayerSurface(player: playback.player, mode: displayMode)
+            PlayerSurface(player: playback.player, mode: displayMode, onHoldChanged: { holding in
+                if holding {
+                    skipFeedback.clear()
+                    playback.beginFastPlayback()
+                    if playback.temporarilyFast { suppressTapUntil = .distantFuture }
+                } else {
+                    playback.endFastPlayback()
+                    suppressTapUntil = .now.addingTimeInterval(0.3)
+                }
+            })
                 .contentShape(Rectangle())
                 .gesture(TapGesture(count: 2).onEnded {
                     guard Date.now >= suppressTapUntil else { return }
                     playback.togglePlayback(); showControls()
                 }.exclusively(before: TapGesture().onEnded {
                     guard Date.now >= suppressTapUntil else { return }
-                    controls.toggle(); controlsGeneration += 1
+                    controlsState.toggle()
                 }))
                 .simultaneousGesture(DragGesture(minimumDistance: 12)
                     .onChanged { value in drag(value, size: size) }
                     .onEnded { _ in
-                        if dragAxis == true { playback.seek(to: playback.position) }
+                        let changedProgress = dragAxis == true
                         dragStart = nil; dragAxis = nil; feedback = nil
                         suppressTapUntil = .now.addingTimeInterval(0.3)
-                        showControls()
+                        if changedProgress { finishScrubbing() }
+                        else { showControls() }
                     })
-                .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 12, pressing: { pressing in
-                    if !pressing && playback.temporarilyFast {
-                        playback.endFastPlayback()
-                        suppressTapUntil = .now.addingTimeInterval(0.2)
-                    }
-                }, perform: {
-                    playback.beginFastPlayback()
-                    if playback.temporarilyFast { suppressTapUntil = .distantFuture }
-                })
             if !playback.isReady && playback.errorMessage == nil { ProgressView().tint(.white) }
             if let message = playback.errorMessage {
                 VStack(spacing: 16) {
                     Label("无法播放", systemImage: "exclamationmark.triangle").font(.title3)
                     Text(message).font(.subheadline).multilineTextAlignment(.center)
-                    Button("返回视频列表") { close() }.buttonStyle(.bordered)
+                    Button(returnLabel) { close() }.buttonStyle(.bordered)
                 }.padding(32)
             }
-            if controls {
+            if controlsState.isVisible {
                 chrome(safeArea: landscape ? safeArea : EdgeInsets())
             }
             if let feedback {
                 Text(feedback).font(.subheadline.monospacedDigit()).padding(14)
                     .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
                     .allowsHitTesting(false)
+            } else if skipFeedback.isVisible {
+                Label(skipFeedback.text, systemImage: skipFeedback.seconds > 0 ? "forward.fill" : "backward.fill")
+                    .font(.subheadline.monospacedDigit().weight(.medium))
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(.black.opacity(0.65), in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: skipFeedback.seconds > 0 ? .trailing : .leading)
+                    .padding(.horizontal, 28)
+                    .allowsHitTesting(false).accessibilityHidden(true)
             } else if playback.temporarilyFast {
-                Label("2× 倍速播放中", systemImage: "forward.fill")
+                Label("2×", systemImage: "forward.fill")
+                    .accessibilityLabel("临时两倍速播放中")
                     .font(.subheadline).padding(12)
                     .background(.black.opacity(0.65), in: Capsule())
                     .frame(maxHeight: .infinity, alignment: .top).padding(.top, 65)
@@ -176,27 +251,43 @@ struct PlaybackView: View {
 
     private var normalHeader: some View {
         HStack(spacing: 12) {
-            iconButton("chevron.left", label: "返回视频列表", action: close)
-            Text("正在播放").font(.subheadline.weight(.medium))
+            iconButton("chevron.left", label: returnLabel, action: close)
+            if playback.source.isPrivate {
+                Image(systemName: "lock.fill")
+                    .font(.subheadline).foregroundStyle(NagiStyle.secondary)
+                    .accessibilityLabel("私密视频")
+            }
             Spacer()
         }
         .padding(.horizontal, 12).padding(.vertical, 4)
     }
 
     private var videoDetails: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(playback.video.title).font(.title3.weight(.medium)).lineLimit(2)
-            Text(playback.video.url.lastPathComponent).font(.caption).foregroundStyle(NagiStyle.secondary).lineLimit(1)
+        HStack(alignment: .top, spacing: 16) {
+            Text(playback.source.title)
+                .font(.title3.weight(.medium)).lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !isWebPlayback {
+                Button { menu = .playlist } label: {
+                    Label("播放列表", systemImage: "list.bullet")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(NagiStyle.surface, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(24)
+        .padding(24)
     }
 
     private func chrome(safeArea: EdgeInsets) -> some View {
         VStack(spacing: 0) {
             if landscape {
                 HStack(spacing: 12) {
-                    iconButton("chevron.left", label: "返回视频列表", action: close)
-                    Text(playback.video.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                    iconButton("chevron.left", label: returnLabel, action: close)
+                    Text(playback.source.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 8)
                 }
                 .padding(.leading, max(16, safeArea.leading))
@@ -208,7 +299,7 @@ struct PlaybackView: View {
             Spacer(minLength: 0)
             if playback.resumeNotice {
                 HStack(spacing: 14) {
-                    Text("已接着上次的位置播放").font(.caption)
+                    Text("已续播").font(.caption)
                     Button("从头播放") { playback.seek(to: 0); playback.resumeNotice = false }
                         .font(.caption).foregroundStyle(NagiStyle.accent)
                 }
@@ -220,28 +311,57 @@ struct PlaybackView: View {
                     upperBound: max(playback.duration, 1),
                     enabled: playback.isReady && playback.errorMessage == nil,
                     onEditingChanged: { editing in
-                        if editing { playback.isScrubbing = true }
-                        else { playback.seek(to: playback.position) }
-                        showControls()
-                    }
+                        if editing {
+                            skipFeedback.clear()
+                            controlsState.beginProgressAdjustment()
+                            playback.beginScrubbing()
+                            scrubPreview.request(at: playback.position, duration: playback.duration)
+                        }
+                    },
+                    onSeek: { target in finishScrubbing(at: target) }
                 )
                 .frame(height: 28)
+                .overlay {
+                    GeometryReader { geometry in
+                        if scrubPreview.isVisible && scenePhase == .active {
+                            let width = min(CGFloat(144), geometry.size.width)
+                            let fraction = scrubPreview.targetTime / max(playback.duration, 1)
+                            let thumbX = 6 + max(0, geometry.size.width - 12) * fraction
+                            scrubPreviewBubble(width: width)
+                                .position(x: min(max(thumbX, width / 2), geometry.size.width - width / 2),
+                                          y: -(width * 9 / 16 + 26) / 2 - 6)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
                 .accessibilityLabel("播放进度")
                 HStack {
                     Text(NagiStyle.timestamp(playback.position)); Spacer(); Text(NagiStyle.timestamp(playback.duration))
                 }.font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
-                HStack {
-                    iconButton(playback.isPlaying ? "pause.fill" : "play.fill", label: playback.isPlaying ? "暂停" : "播放") {
-                        playback.togglePlayback(); showControls()
-                    }.disabled(!playback.isReady)
-                    Spacer()
+                HStack(spacing: 0) {
+                    HStack(spacing: 4) {
+                        iconButton("gobackward.10", label: "后退 10 秒") { skip(by: -10) }
+                        iconButton(playback.isPlaying ? "pause.fill" : "play.fill", label: playback.isPlaying ? "暂停" : "播放") {
+                            playback.togglePlayback(); showControls()
+                        }
+                        iconButton("goforward.10", label: "快进 10 秒") { skip(by: 10) }
+                    }
+                    .disabled(!playback.isReady || playback.errorMessage != nil)
+                    Spacer(minLength: 0)
+                    if landscape && !isWebPlayback {
+                        iconButton("list.bullet", label: "播放列表") { menu = .playlist }
+                    }
                     Button(String(format: "%g×", playback.speed)) { menu = .speed }
                         .padding(12).accessibilityLabel("播放倍速")
                     Button(displayMode.rawValue == "适应" ? "画面" : displayMode.rawValue) { menu = .display }.padding(12)
                     iconButton(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: landscape ? "退出全屏" : "全屏播放") {
-                        landscape.toggle()
-                        ScreenOrientation.set(landscape: landscape)
-                        showControls()
+                        if isWebPlayback && landscape { close() }
+                        else {
+                            landscape.toggle()
+                            ScreenOrientation.set(landscape: landscape)
+                            showControls()
+                        }
                     }
                 }.font(.subheadline)
             }
@@ -251,6 +371,106 @@ struct PlaybackView: View {
             .padding(.bottom, landscape ? max(12, safeArea.bottom) : 6)
             .background(LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom))
         }
+    }
+
+    private func scrubPreviewBubble(width: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Color.black
+                if let image = scrubPreview.image {
+                    Image(decorative: image, scale: 1)
+                        .resizable().scaledToFit()
+                } else if scrubPreview.isLoading {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: "film").foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .frame(width: width, height: width * 9 / 16)
+            Text(NagiStyle.timestamp(scrubPreview.image == nil ? scrubPreview.targetTime : scrubPreview.frameTime))
+                .font(.caption.monospacedDigit().weight(.medium))
+                .frame(width: width, height: 26)
+        }
+        .background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.2), lineWidth: 1))
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+    }
+
+    private func playlistPanel(maxHeight: CGFloat) -> some View {
+        let videos = playlistVideos
+        return VStack(spacing: 0) {
+            HStack {
+                Text("播放列表").font(.headline)
+                if playback.source.isPrivate {
+                    Image(systemName: "lock.fill")
+                        .font(.caption).foregroundStyle(NagiStyle.secondary)
+                        .accessibilityLabel("私密视频")
+                }
+                Text("\(videos.count)")
+                    .font(.subheadline.monospacedDigit()).foregroundStyle(NagiStyle.secondary)
+                    .accessibilityLabel("\(videos.count) 个视频")
+                Spacer()
+                iconButton("xmark", label: "关闭播放列表") { menu = nil }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            if videos.isEmpty {
+                Text("当前目录没有可播放的视频")
+                    .foregroundStyle(NagiStyle.secondary).padding(24)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(videos) { video in
+                                Button { selectVideo(video) } label: {
+                                    HStack(spacing: 10) {
+                                        VideoRow(video: video, progress: library.history.fraction(for: video))
+                                        if video.id == playback.source.url {
+                                            Image(systemName: "speaker.wave.2.fill")
+                                                .foregroundStyle(NagiStyle.accent)
+                                        }
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .background(video.id == playback.source.url ? NagiStyle.accent.opacity(0.12) : .clear,
+                                                in: RoundedRectangle(cornerRadius: 12))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityValue(video.id == playback.source.url ? "正在播放" : "")
+                                .accessibilityAddTraits(video.id == playback.source.url ? .isSelected : [])
+                                .id(video.id)
+                            }
+                        }.padding(.horizontal, 8)
+                    }
+                    .onAppear {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { proxy.scrollTo(playback.source.url, anchor: .center) }
+                    }
+                }
+            }
+        }
+        .padding(.bottom, max(12, ScreenOrientation.scene?.windows.first(where: \.isKeyWindow)?.safeAreaInsets.bottom ?? 0))
+        .frame(maxWidth: 640)
+        .frame(maxHeight: maxHeight)
+        .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 12).padding(.bottom, 8)
+    }
+
+    private func selectVideo(_ video: VideoFile) {
+        guard scenePhase == .active,
+              let selected = playlistVideos.first(where: { $0.id == video.id }) else { return }
+        menu = nil
+        guard selected.id != playback.source.url else { return }
+        scrubPreview.clear()
+        skipFeedback.clear()
+        playback.stop()
+        scrubPreview = ScrubPreviewModel(videoURL: selected.url)
+        dragStart = nil; dragAxis = nil; feedback = nil
+        suppressTapUntil = .distantPast
+        playback = PlaybackModel(video: selected, history: library.history)
+        library.currentVideo = selected
+        showControls()
     }
 
     private func playerPanel(_ selected: PlayerMenu) -> some View {
@@ -304,16 +524,29 @@ struct PlaybackView: View {
                           trailing: max(geometryInsets.trailing, actual.right))
     }
 
-    private func showControls() { controls = true; controlsGeneration += 1 }
+    private func skip(by seconds: Double) {
+        guard let delta = playback.skip(by: seconds) else { return }
+        skipFeedback.record(delta)
+        showControls()
+    }
+
+    private func finishScrubbing(at selectedTime: Double? = nil) {
+        scrubPreview.clear()
+        controlsState.finishProgressAdjustment()
+        playback.finishScrubbing(at: selectedTime)
+    }
+
+    private func showControls() { controlsState.show() }
     private func close() {
         guard !dismissal.awaitingPortrait else { return }
+        scrubPreview.clear()
         playback.stop()
         menu = nil
         if dismissal.requestClose(isPortrait: viewportIsPortrait) {
             ScreenOrientation.set(landscape: false)
             dismiss()
         } else {
-            controls = false
+            controlsState.hide()
             landscape = false
             ScreenOrientation.set(landscape: false, onFailure: {
                 dismissal = PlaybackDismissal()
@@ -332,15 +565,24 @@ struct PlaybackView: View {
         if dragStart == nil {
             dragStart = playback.position
             dragAxis = abs(value.translation.width) > abs(value.translation.height)
+            if dragAxis == true {
+                skipFeedback.clear()
+                controlsState.beginProgressAdjustment()
+                playback.beginScrubbing()
+            }
             brightnessStart = ScreenOrientation.scene?.screen.brightness ?? 0.5
             volumeStart = AVAudioSession.sharedInstance().outputVolume
         }
         suppressTapUntil = .distantFuture
         if dragAxis == true {
-            playback.isScrubbing = true
             let change = Double(value.translation.width / max(size.width, 1)) * min(playback.duration, 180)
             playback.position = min(max((dragStart ?? 0) + change, 0), playback.duration)
-            feedback = "\(NagiStyle.timestamp(playback.position)) / \(NagiStyle.timestamp(playback.duration))"
+            if controlsState.isVisible {
+                scrubPreview.request(at: playback.position, duration: playback.duration)
+                feedback = nil
+            } else {
+                feedback = "\(NagiStyle.timestamp(playback.position)) / \(NagiStyle.timestamp(playback.duration))"
+            }
         } else if value.startLocation.x < size.width / 2 {
             let level = min(1, max(0, brightnessStart - value.translation.height / max(size.height, 1)))
             ScreenOrientation.scene?.screen.brightness = level
@@ -356,13 +598,62 @@ struct PlaybackView: View {
 private struct PlayerSurface: UIViewRepresentable {
     let player: AVPlayer
     let mode: VideoDisplayMode
-    func makeUIView(context: Context) -> VideoSurfaceView { VideoSurfaceView() }
+    let onHoldChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onHoldChanged: onHoldChanged) }
+
+    func makeUIView(context: Context) -> VideoSurfaceView {
+        let view = VideoSurfaceView()
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.holdChanged(_:)))
+        hold.minimumPressDuration = 0.35
+        hold.allowableMovement = 12
+        hold.cancelsTouchesInView = false
+        hold.delegate = context.coordinator
+        view.addGestureRecognizer(hold)
+        return view
+    }
+
     func updateUIView(_ view: VideoSurfaceView, context: Context) {
+        context.coordinator.onHoldChanged = onHoldChanged
         view.videoLayer.player = player
         view.mode = mode
         view.setNeedsLayout()
     }
-    static func dismantleUIView(_ view: VideoSurfaceView, coordinator: ()) { view.videoLayer.player = nil }
+    static func dismantleUIView(_ view: VideoSurfaceView, coordinator: Coordinator) {
+        coordinator.finishHold()
+        view.videoLayer.player = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onHoldChanged: (Bool) -> Void
+        private var holding = false
+
+        init(onHoldChanged: @escaping (Bool) -> Void) { self.onHoldChanged = onHoldChanged }
+
+        @objc func holdChanged(_ gesture: UILongPressGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                holding = true
+                onHoldChanged(true)
+            case .ended, .cancelled, .failed:
+                finishHold()
+            default:
+                break
+            }
+        }
+
+        func finishHold() {
+            guard holding else { return }
+            holding = false
+            onHoldChanged(false)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
 }
 
 private final class VideoSurfaceView: UIView {

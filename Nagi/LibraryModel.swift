@@ -21,6 +21,11 @@ final class LibraryModel {
 
     init(directory: URL = .documentsDirectory) { store = VideoFileStore(directory: directory) }
 
+    func playlist(for video: VideoFile) -> [VideoFile] {
+        PlaybackPlaylist.videos(for: video, ordinary: videos, privateVideos: privateVideos,
+                                privateAccessAllowed: vault.enabled && vault.isUnlocked)
+    }
+
     func storageSummary() async throws -> VideoStorageSummary {
         try await store.storageSummary()
     }

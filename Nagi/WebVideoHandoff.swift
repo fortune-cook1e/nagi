@@ -1,0 +1,50 @@
+import Foundation
+
+struct WebVideoCandidate: Codable, Equatable, Sendable {
+    let documentID: String
+    let elementID: String
+    let src: String
+    let title: String
+    let currentTime: Double
+    let duration: Double
+    let paused: Bool
+    let area: Double
+    let protected: Bool
+    let userInitiated: Bool
+    let event: String
+    var fullscreen = false
+    var id: String { documentID + "/" + elementID + "/" + src }
+    var nativeURL: URL? {
+        guard !protected, let url = URL(string: src), BrowserAddress.isBrowsableURL(url) else { return nil }
+        return url
+    }
+    func applicableCookies(_ cookies: [HTTPCookie], pageHost: String, now: Date = .now) -> [HTTPCookie] {
+        guard let url = nativeURL, let host = url.host?.lowercased(), host == pageHost.lowercased() else { return [] }
+        let path = url.path.isEmpty ? "/" : url.path
+        return cookies.filter { cookie in
+            let domain = cookie.domain.lowercased()
+            let bareDomain = domain.hasPrefix(".") ? String(domain.dropFirst()) : domain
+            let matchesDomain = host == bareDomain || (domain.hasPrefix(".") && host.hasSuffix("." + bareDomain))
+            let matchesPath = path == cookie.path || (path.hasPrefix(cookie.path) &&
+                (cookie.path.hasSuffix("/") || path.dropFirst(cookie.path.count).hasPrefix("/")))
+            return matchesDomain && matchesPath && (cookie.expiresDate.map { $0 > now } ?? true)
+        }
+    }
+
+}
+
+struct WebVideoHandoffState {
+    private(set) var token: UUID?
+    mutating func begin() -> UUID? {
+        guard token == nil else { return nil }
+        let next = UUID()
+        token = next
+        return next
+    }
+    mutating func finish(_ completed: UUID) -> Bool {
+        guard token == completed else { return false }
+        token = nil
+        return true
+    }
+    mutating func reset() { token = nil }
+}

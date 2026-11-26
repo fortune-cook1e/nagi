@@ -5,7 +5,7 @@ struct NagiApp: App {
     @UIApplicationDelegateAdaptor(NagiAppDelegate.self) private var appDelegate
     var body: some Scene {
         WindowGroup {
-            LibraryView()
+            RootView()
                 .preferredColorScheme(.dark)
                 .tint(NagiStyle.accent)
         }
