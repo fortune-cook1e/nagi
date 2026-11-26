@@ -1,0 +1,187 @@
+import Foundation
+
+struct VideoFile: Identifiable, Equatable, Sendable {
+    let url: URL
+    let size: Int64
+    let modifiedAt: Date
+    var isPrivate = false
+    var historyKey: String { (isPrivate ? "private/" : "public/") + url.lastPathComponent }
+    var id: URL { url }
+    var title: String { url.deletingPathExtension().lastPathComponent }
+}
+
+struct VideoStorageSummary: Equatable, Sendable {
+    let count: Int
+    let totalBytes: Int64
+}
+
+actor VideoFileStore {
+    enum ImportError: Error, Equatable {
+        case unsupportedFile
+        case locked
+    }
+
+    private var privateAccess = false
+    let privateDirectory: URL
+    let directory: URL
+
+    init(directory: URL, privateDirectory: URL? = nil) {
+        self.directory = directory.standardizedFileURL
+        self.privateDirectory = (privateDirectory ?? URL.applicationSupportDirectory.appendingPathComponent("PrivateVideos")).standardizedFileURL
+    }
+
+    func storageSummary() throws -> VideoStorageSummary {
+        var count = 0
+        var bytes: Int64 = 0
+        for (folder, isPrivate) in [(directory, false), (privateDirectory, true)] {
+            guard FileManager.default.fileExists(atPath: folder.path) else { continue }
+            let files = try Self.readVideos(in: folder, privateSpace: isPrivate)
+            count += files.count
+            bytes += files.reduce(Int64(0)) { $0 + $1.size }
+        }
+        // Only aggregate values leave the store; this does not grant access to private files.
+        return VideoStorageSummary(count: count, totalBytes: bytes)
+    }
+
+    func setPrivateAccess(_ allowed: Bool) { privateAccess = allowed }
+
+    func move(_ video: VideoFile, toPrivate: Bool) throws -> VideoFile {
+        try validateManagedFile(video)
+        guard video.isPrivate != toPrivate else { return video }
+        let targetDirectory = toPrivate ? privateDirectory : directory
+        try FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: true)
+        let target = Self.uniqueDestination(for: video.url.lastPathComponent, in: targetDirectory)
+        try FileManager.default.moveItem(at: video.url, to: target)
+        #if os(iOS)
+        if toPrivate {
+            do {
+                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: target.path)
+            } catch {
+                try? FileManager.default.moveItem(at: target, to: video.url)
+                throw error
+            }
+        }
+        #endif
+        var moved = try Self.videoFile(at: target)
+        moved.isPrivate = toPrivate
+        return moved
+    }
+
+    func delete(_ video: VideoFile) throws {
+        try validateManagedFile(video)
+        try FileManager.default.removeItem(at: video.url)
+    }
+
+    private func validateManagedFile(_ video: VideoFile) throws {
+        if video.isPrivate && !privateAccess { throw ImportError.locked }
+        let expected = video.isPrivate ? privateDirectory : directory
+        guard Self.isSameDirectory(video.url.deletingLastPathComponent(), expected) else {
+            throw ImportError.unsupportedFile
+        }
+        _ = try Self.videoFile(at: video.url)
+    }
+
+    private static func isSameDirectory(_ first: URL, _ second: URL) -> Bool {
+        // URL equality includes the directory hint/trailing slash; compare canonical paths instead.
+        first.resolvingSymlinksInPath().standardizedFileURL.path
+            == second.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func uniqueDestination(for name: String, in directory: URL) -> URL {
+        let original = URL(fileURLWithPath: name)
+        let stem = original.deletingPathExtension().lastPathComponent
+        let ext = original.pathExtension
+        var target = directory.appendingPathComponent(name)
+        var number = 1
+        while FileManager.default.fileExists(atPath: target.path) {
+            target = directory.appendingPathComponent("\(stem) (\(number)).\(ext)")
+            number += 1
+        }
+        return target
+    }
+
+    func scan(privateSpace: Bool = false) throws -> [VideoFile] {
+        if privateSpace && !privateAccess { throw ImportError.locked }
+        let directory = privateSpace ? privateDirectory : directory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return try Self.readVideos(in: directory, privateSpace: privateSpace).sorted {
+            if $0.modifiedAt != $1.modifiedAt { return $0.modifiedAt > $1.modifiedAt }
+            return $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending
+        }
+    }
+
+    private static func readVideos(in directory: URL, privateSpace: Bool) throws -> [VideoFile] {
+        let urls = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        )
+        return urls.compactMap { url in
+            guard var video = try? videoFile(at: url) else { return nil }
+            video.isPrivate = privateSpace
+            return video
+        }
+    }
+
+    func importVideo(from source: URL) throws -> VideoFile {
+        guard source.isFileURL, source.pathExtension.lowercased() == "mp4" else {
+            throw ImportError.unsupportedFile
+        }
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // Coordinate reads so Files providers can safely supply the selected file.
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        var coordinationError: NSError?
+        var result: Result<VideoFile, Error>?
+        let destinationDirectory = directory
+        coordinator.coordinate(readingItemAt: source, options: .withoutChanges, error: &coordinationError) { url in
+            result = Result { try Self.copyVideo(from: url, into: destinationDirectory) }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
+    }
+
+    private static func videoFile(at url: URL) throws -> VideoFile {
+        guard url.isFileURL,
+              url.pathExtension.lowercased() == "mp4",
+              !url.lastPathComponent.hasPrefix(".") else {
+            throw ImportError.unsupportedFile
+        }
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else {
+            throw ImportError.unsupportedFile
+        }
+        return VideoFile(
+            url: url.standardizedFileURL,
+            size: Int64(values.fileSize ?? 0),
+            modifiedAt: values.contentModificationDate ?? .distantPast
+        )
+    }
+
+    private static func copyVideo(from source: URL, into directory: URL) throws -> VideoFile {
+        let original = try videoFile(at: source)
+        if isSameDirectory(source.deletingLastPathComponent(), directory) {
+            return original
+        }
+
+        let fileManager = FileManager.default
+        let stem = source.deletingPathExtension().lastPathComponent
+        let ext = source.pathExtension
+        var destination = directory.appendingPathComponent(source.lastPathComponent)
+        var number = 1
+        while fileManager.fileExists(atPath: destination.path) {
+            destination = directory.appendingPathComponent("\(stem) (\(number)).\(ext)")
+            number += 1
+        }
+
+        // Publish only after copying succeeds. A failed copy never exposes a partial video.
+        let staging = directory.appendingPathComponent(".nagi-import-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: staging) }
+        try fileManager.copyItem(at: source, to: staging)
+        try fileManager.moveItem(at: staging, to: destination)
+        return try videoFile(at: destination)
+    }
+}

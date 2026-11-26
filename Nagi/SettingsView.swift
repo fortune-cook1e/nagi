@@ -1,0 +1,92 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    let library: LibraryModel
+    @State private var request: PrivateAccessPurpose?
+    @State private var storageSummary: VideoStorageSummary?
+    @State private var storageFailed = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if storageFailed {
+                        Button("统计失败，点击重试") {
+                            storageFailed = false
+                            storageSummary = nil
+                            Task { await refreshStorage() }
+                        }
+                    } else if let storageSummary {
+                        LabeledContent("视频总数", value: "\(storageSummary.count) 个")
+                        LabeledContent("视频占用空间", value: storageSummary.totalBytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: storageSummary.totalBytes, countStyle: .file))
+                    } else {
+                        ProgressView("正在统计…")
+                    }
+                } header: {
+                    Text("存储空间")
+                } footer: {
+                    Text("包含普通与私密视频，仅统计视频文件大小，不含 App 程序和缓存。")
+                }
+                Section {
+                    Toggle("启用私密空间", isOn: Binding(
+                        get: { library.vault.enabled },
+                        set: { value in request = value ? (library.vault.hasPIN ? .enable : .setup) : .disable }
+                    ))
+                    .disabled(!library.vault.storageAvailable)
+                    if library.vault.enabled {
+                        Toggle("优先使用 Face ID", isOn: Binding(
+                            get: { library.vault.faceEnabled }, set: { library.vault.faceEnabled = $0 }
+                        ))
+                        Button("重设 4 位密码（Face ID 验证）") { request = .changePIN }
+                        Toggle("显示私密入口", isOn: Binding(
+                            get: { library.vault.entryVisible }, set: { library.vault.entryVisible = $0 }
+                        ))
+                    }
+                } header: {
+                    Text("私密空间")
+                } footer: {
+                    Text("摇晃手机可显示或隐藏入口，不会打断播放。离开 App 后自动上锁。关闭功能保留私密视频，重新开启并验证后可继续访问。")
+                }
+                Section("本地视频") {
+                    LabeledContent("视频目录", value: "我的 iPhone / Nagi")
+                    Text("支持本地 MP4。通过首页加号，或从「文件」分享至 Nagi 导入。")
+                        .foregroundStyle(NagiStyle.secondary)
+                }
+                Section {
+                    LabeledContent("Nagi", value: "离线播放器")
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(NagiStyle.background)
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .preferredColorScheme(.dark)
+        .tint(NagiStyle.accent)
+        .task(id: library.videos + library.privateVideos) { await refreshStorage() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await refreshStorage() } }
+        }
+        .sheet(item: $request, onDismiss: {
+            if !library.vault.enabled { library.closePrivate() }
+        }) { purpose in
+            PrivateAccessView(vault: library.vault, purpose: purpose)
+        }
+    }
+
+    private func refreshStorage() async {
+        do {
+            let summary = try await library.storageSummary()
+            guard !Task.isCancelled else { return }
+            storageSummary = summary
+            storageFailed = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            storageFailed = true
+        }
+    }
+
+}

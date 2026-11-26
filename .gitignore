@@ -1,0 +1,10 @@
+.DS_Store
+
+# Xcode build output and local state
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Swift Package Manager build output
+.build/
