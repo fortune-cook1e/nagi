@@ -1,101 +1,36 @@
-# Nagi
+<div align="center">
+  <img src="Nagi/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="80" alt="Nagi icon" />
+  <h1>Nagi · 凪</h1>
+  <p><b>A personal iPhone video player. Watch offline. Browse freely.</b></p>
+  <p>English · <a href="README_CN.md">中文</a></p>
+</div>
 
-Nagi（凪）是一款个人自用的 iPhone 视频播放器。本地 MP4 可离线播放，另提供系统 WebKit 内置浏览器；使用 Swift、SwiftUI、AVFoundation，无第三方依赖，不计划上架 App Store。
+<table>
+  <tr><th>Library</th><th>Player</th><th>Browser tabs</th><th>Trash</th></tr>
+  <tr>
+    <td><img src="docs/screenshots/library.png" width="190" alt="Local video library with thumbnails and watch progress" /></td>
+    <td><img src="docs/screenshots/player.png" width="190" alt="Portrait playback with video controls" /></td>
+    <td><img src="docs/screenshots/browser-tabs.png" width="190" alt="Browser tab overview" /></td>
+    <td><img src="docs/screenshots/trash.png" width="190" alt="Trash with restore and permanent delete actions" /></td>
+  </tr>
+</table>
 
-## 使用
+<p align="center"><sub>Real app screenshots with demo content.</sub></p>
 
-- 首页显示本地视频的缩略图、时长、文件大小与观看进度。加号选择一个或多个 MP4；也可放入「文件 → 我的 iPhone → Nagi」后回到 App 或下拉刷新。导入不自动播放，同名文件自动编号。
-- 视频列表使用 iOS 原生左滑操作，随手指滑动露出「设为私密／移出私密」和「删除」，由系统处理展开、回弹与收起；不支持滑到底直接执行。删除会弹出确认框；移出私密空间点击一次即执行。没有重命名功能。
-- 点击视频默认进入竖屏普通播放页，画面放在整个手机屏幕正中间，上下留空。手动点击播放器右下角的全屏按钮后才进入横屏全屏；退出全屏回到普通播放；从横屏返回列表时，先等待实际竖屏布局恢复再关闭播放页，避免列表短暂以横屏展示。控制栏覆盖在视频画面上，播放时约 3 秒自动隐藏。单击切换控制栏，双击暂停／继续。进度条可点击任意位置或拖动调整进度；点击与拖动结束时，将滑块最终选中的时间直接提交播放器，避免读取旧播放位置；在画面上左右拖动进度时，控制栏保持操作前的显示／隐藏状态；控制栏显示时同步展示缩略图预览，隐藏时只保留时间反馈，不生成缩略图；点击或拖动进度条后只收起预览，不立即隐藏控制栏。调整过程中暂停自动隐藏，跳转完成后重新开始约 3 秒的闲置倒计时；跳转后按当前倍速继续播放，期间手动暂停或进入后台会取消恢复播放；拖动时在轨道上方显示对应帧缩略图与时间，浮窗跟随拖动位置并在边缘避让，松手后关闭预览并跳转。缩略图只在内存中生成，退出、切换视频或离开前台后清除；使用较小的 12 点圆形拖动点，同时保留宽松的触控区域。
-- 控制栏中播放／暂停两侧分别是后退、快进 10 秒按钮。播放中跳转后继续当前倍速，暂停时跳转保持暂停；连续点击按上次目标位置累加，首尾自动限制在视频范围内。相同方向一秒内连点会短暂显示累计秒数（如「+20s」），反向点击重新计数。操作时控制栏保持显示，跳转完成后恢复正常自动隐藏倒计时。
-- 播放页下方提供「播放列表」，横屏控制栏也有列表入口。面板从底部平滑滑出、向下收起，背景遮罩同步渐变；开启系统「减弱动态效果」时使用短淡入淡出。普通视频只显示普通列表；私密视频只显示已解锁的私密列表。列表标记当前视频，点击其他视频直接切换、保存原视频进度，并保留当前横竖屏状态；再次点击当前视频不会重播。
-- 按住画面约 0.35 秒进入临时 2 倍速，手指松开或手势取消时立即恢复此前速度与播放状态；拖动进度时不触发长按倍速。普通倍速为 0.5、0.75、1、1.25、1.5、2 倍，新视频默认 1 倍。
-- 左右滑动调整进度；左侧上下滑调屏幕亮度，右侧上下滑通过系统音量控件调音量。退出播放器恢复原屏幕亮度。
-- 画面模式支持适应、填充、拉伸、16:9、4:3。默认保持原比例完整显示。
-- 自动记录播放位置，再次打开继续观看，并短暂提供「从头播放」。播完停止；已播完的视频再次打开从头开始。
-- 切后台或锁屏后暂停；返回 App 后手动继续。不提供后台音频、画中画、字幕设置或音轨切换。
+## Features
 
-在「设置 → 存储空间」可查看视频总数和视频占用空间，包含锁定或关闭功能后保留的私密视频。只展示总量，不暴露私密文件名；统计视频文件大小，不包含 App 程序和缓存。
+- **Offline video library** — Local MP4 playback, thumbnails, playlists, and saved watch progress.
+- **Gesture controls** — Scrub previews, hold for 2× speed, quick skips, and brightness and volume gestures.
+- **Built-in browser** — Up to 10 tabs, Google search, bookmarks, shortcuts, and browsing history. Native playback for compatible web videos.
+- **Private space** — Protect videos with Face ID or a four-digit PIN.
+- **Trash and storage** — Restore deleted videos, permanently clear trash, and see where video storage goes. Seven-day retention, with expired items cleared when the app opens or resumes.
 
-首页不展示 App 名称、页面标题和视频数量，顶部右侧只保留导入与设置按钮，私密入口按开关显示；私密列表以返回按钮和锁图标标记当前位置。播放器以标题、图标和选中状态表达用途，不常驻操作教学或重复文件名；导入方式与私密规则可在设置中查看。
+## Quick Start
 
-## 内置浏览器
+Requires **iOS 17+**, a Mac, and Xcode.
 
-底部「视频／浏览器」切换。浏览器是单页面，地址栏支持 Google 搜索或输入网址：关键词默认交给 Google，网址直接打开；省略协议时默认 HTTPS，目前仅支持 HTTPS 网页。提供后退、前进、刷新／停止和返回快捷入口首页。回到浏览器首页会清空地址栏并隐藏网页操作栏，保留底层网页状态；旧页面后续地址变化不会覆盖首页正在输入的内容。刷新／停止仅在访问网页时出现，并与输入框内的清除按钮分开放置；编辑时禁用刷新，清除只作用于输入草稿且支持撤销。切换标签保留当前网页，离开浏览器或进入后台暂停网页媒体。
+1. Download the source and open **Nagi.xcodeproj** in Xcode. Select your own team under **Signing & Capabilities**; a free **Personal Team** works.
+2. Connect your iPhone, enable Developer Mode when prompted, and press **⌘R** to install.
+3. Import MP4s with **＋**, or place them in **Files → On My iPhone → Nagi** and refresh the library. AirDrop videos can be saved to Files and imported the same way.
 
-浏览器首页展示自己固定的收藏，没有预设网站。网页下方星标菜单可以收藏当前网页或查看收藏；保存时可修改名称并选择「添加到快捷入口」。收藏列表支持编辑、设置／移除快捷入口和删除，长按快捷入口可仅从首页移除。删除收藏会同时移除其快捷入口。
-
-历史只在网页成功完成加载后记录，按完整网页 URL 去重，再次访问更新到最前面；最多保留 100 条，超出移除最早记录。支持按日期查看、左滑删除单条，以及确认后清空历史。收藏和历史保存在本机 Application Support/Browser/library.json，重启后保留，不依赖自建服务器、不做账号同步。WebKit 网站登录信息由本机系统网站数据存储管理。
-
-当前不提供下载或多页面标签。网页 `target=_blank` 链接仍在当前页面打开；本地文件和外部 App 链接不打开。网页内部 iframe 可加载 `about:srcdoc`、`data:` 和有效的 `blob:` 页面，主页面只允许同源 HTTPS `blob:`；这些不再被误报为“非 HTTPS”。不支持的内部导航静默处理，主页面操作提示用短暂非模态提示展示。网页媒体允许脚本启动播放，但离开浏览器、返回首页或进入后台仍暂停并挂起媒体。浏览器不访问本地视频与私密目录。
-
-### 网页视频原生播放
-
-浏览器支持最多 10 个标签页。底部工具栏从左到右为后退、前进、主页、标签页、收藏、原生播放；历史记录仅在浏览器主页显示。标签概览提供静态预览、标题、域名、关闭按钮和底部圆形加号。搜索、收藏和快捷入口使用当前标签；明确点击链接打开的新窗口使用新标签，脚本自动弹窗不打开，满 10 个时提示先关闭标签。关闭当前标签优先切到左侧，关闭最后一个回到新标签首页。
-
-标签网址、标题和最后选中项保存在本机；重启仅加载当前标签，其他标签点击后再加载。最多保留当前页与最近访问的一页，其他页面释放；收到内存警告时释放后台页及所有预览图。预览只在打开概览或切走当前页时按需截取，不写磁盘，不为后台标签重新加载。切换标签或打开概览会暂停网页媒体，返回页面后手动继续；被释放或重启恢复的网页不保留表单、滚动位置和页内导航栈。保留的最近一页仍由 WebKit 管理，不承诺后台脚本零消耗。
-
-浏览器通过隔离脚本识别标准 HTML 视频元素，包括可访问的 iframe。检测只读取视频状态并监听事件，不修改网页视频的内联播放属性；广告与正片切换时更新当前视频源。检测到视频时，浏览器底部工具栏显示原生播放图标（无文字）。只有点击此按钮才尝试原生播放；网页里的播放、全屏和退出全屏均不自动接管，不需要先进入网页自带全屏。
-
-对 HTTPS 视频地址，先检查系统能否独立播放、是否加密及是否有有限时长；可用时暂停网页视频，等待网页全屏退出完成，再进入 Nagi 原生竖屏播放页，画面居中，并从网页当前进度继续。点击全屏按钮才进入横屏全屏；原生播放器的返回按钮及退出全屏按钮会返回网页。Cookie 仅在媒体与包含视频的网页同主机时，按域名、路径和有效期匹配使用，不保存视频地址、Cookie 或网络播放进度到本地视频库。网页播放时使用的浏览器页面保留，不刷新、不关闭。
-
-返回时尝试将进度同步回原网页的视频元素。可播放性检查失败则留在网页；原生加载失败或启动超时会返回网页，尝试恢复网页播放。切换过程中按钮禁用，避免重复点击；返回网页或尝试失败后可以再次手动点击，不受此前结果影响。切换页面、标签或进入后台会取消尚未完成的接管检查。
-
-这是通用兼容能力，不做站点专用解析、下载或授权绕过。`blob:`、已检测到的加密视频、直播、不允许独立访问的视频源会保留网页播放。部分网站或跨域框架可能无法识别视频元素，此时保留原网页播放；网络视频的缩略图预览也取决于资源支持情况。
-
-## 私密空间
-
-在首页右上角「设置」开启私密空间，输入并确认一个独立的 4 位数字密码。可选择优先 Face ID，也可输入密码。忘记密码时，必须通过 Face ID 验证后才能重设；不能免验证重置访问。
-
-设置中可以显示入口；摇晃手机也可以切换入口显隐，不会暂停播放或改变解锁状态。私密区解锁后，在本次前台使用期间保持解锁。进入后台会清除私密列表并上锁，私密播放画面在离开前台时遮挡；再次进入须重新验证。Face ID 引起的临时失焦不会被当成后台而立即上锁。
-
-移入私密空间不要求额外解锁（首次使用需先设置密码）；查看私密列表要验证，进入后移出／删除不重复验证。关闭功能需先验证，只隐藏并锁定私密区，保留其中的视频；重新开启并验证后可访问。
-
-普通视频位于 Documents；私密视频移到 Application Support/PrivateVideos，不出现在「文件」App 的 Nagi 目录。私密视频采用 iOS 完整文件保护；密码使用随机盐和 PBKDF2-SHA256 派生后保存到本机 Keychain，不明文存储；连续错误增加等待时间，重开 App 仍保留该限制。私密区是 App 内访问控制，并非独立于 iOS 沙盒和设备安全的加密保险箱。
-
-## 在自己的 iPhone 上运行
-
-要求：Xcode 16 或更新版本，iPhone 运行 iOS 17 或更新版本。
-
-1. 打开 `Nagi.xcodeproj`，选择 **Nagi** scheme。
-2. 在 Xcode → Settings → Apple Accounts 中添加自己的 Apple Account。
-3. 在 Nagi target → Signing & Capabilities 中保留自动签名，Team 选择自己的 Personal Team。使用此前相同的 Team 和 Bundle Identifier，以便覆盖更新现有 App。
-4. 使用数据线连接并解锁 iPhone，信任 Mac，并按系统提示启用开发者模式。需要时在「设置 → 通用 → VPN 与设备管理」信任自己的开发者账号。
-5. 选择自己的 iPhone 作为运行目标，点击 Run（Command-R）。更新时直接覆盖安装，不要先卸载，避免删除本地视频。
-
-免费账号开发签名约 7 天到期；到期本身不删除文件。保持相同签名身份重新 Run 即可覆盖安装。重要视频请另留备份。
-
-## 文件与兼容性
-
-仅扫描目录顶层 MP4。列表按修改时间从新到旧排列，未实现文件夹层级。MP4 内部编码由系统 AVFoundation 判断是否可播放，失败时会显示提示。
-
-已声明 MP4 文档类型、文件共享及外部文件打开入口。AirDrop 接收路径由 iOS 决定，无法保证任何发送方式都直接交给 Nagi；可使用「文件」分享或首页加号导入。此路径仍需真机验证。
-
-## 验证
-
-无签名编译与编译 iOS 测试目标（不需要模拟器运行时）：
-
-```sh
-xcodebuild -project Nagi.xcodeproj -scheme Nagi \
-  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-  -derivedDataPath /tmp/nagi-build build-for-testing CODE_SIGNING_ALLOWED=NO
-```
-
-有模拟器后在 Xcode 中按 Command-U；或用已有模拟器名称运行：
-
-```sh
-xcodebuild -project Nagi.xcodeproj -scheme Nagi \
-  -destination 'platform=iOS Simulator,name=<已有 iPhone 模拟器名称>' test
-```
-
-`NagiTests/VideoFileStoreTests.swift` 覆盖导入、私密文件隔离和锁定、同名恢复不覆盖、删除的目录边界、密码派生与锁定限制、损坏凭据拒绝、进度恢复和临时倍速／后台暂停状态。文件测试只使用独立临时目录，不读取或删除个人视频。
-
-当前开发环境未安装 iOS 模拟器运行时。核心测试复用同一份 XCTest 在 Mac 上执行；iPhone/模拟器 SDK 编译不能替代真机 UI、Face ID、方向切换、摇晃和 AirDrop 的验收。
-
-## 回收站
-
-首页垃圾桶入口及设置中的「回收站占用」均需验证身份，复用私密空间的 Face ID／四位密码；与私密开关无关。未设置密码时先完成两次密码确认，不会自动开启私密功能。离开 App 后回收站上锁并隐藏内容。
-
-列表中的删除会先确认，再把视频移动到 Nagi 管理的回收站，保留 7 天，不额外复制视频。回收站显示数量、视频占用和剩余天数，左滑可恢复或永久删除。所有恢复项进入普通列表，保留观看进度；同名自动编号，不覆盖文件。单个永久删除和清空前均确认，逐个检查实际文件已移除；失败项继续保留并提示重试。
-
-App 启动及回到前台时自动删除已满 7×24 小时的项目，无需解锁或再次确认。iOS 不保证关闭 App 后能准点运行，因此不是第七天后台定时删除。设置将正常视频、Nagi 回收站及检测到的系统 `.Trash` 占用分开显示。系统最近删除不由 Nagi 接管，需要在「文件 → 浏览 → 最近删除」处理。容量按文件大小统计；系统可用空间与设置中的占用可能需要稍后刷新。
+Free Personal Team signing expires after **7 days**; rebuild with Xcode to renew it. Keep the same Team and Bundle Identifier when updating, and install over the existing app to retain your videos. [Apple's signing guide](https://developer.apple.com/help/account/basics/about-your-developer-account).
