@@ -913,6 +913,38 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertTrue(state.finish(next))
     }
 
+    func testQualityOptionsMergeSameResolutionAndPreferTheCurrentConcreteSource() {
+        let current = URL(string: "https://cdn.example.test/current.mp4")!
+        let fixed = URL(string: "https://cdn.example.test/1080.mp4")!
+        let values = [WebVideoQuality(url: current, height: nil), WebVideoQuality(url: current, height: 480),
+            WebVideoQuality(url: URL(string: "https://cdn.example.test/1080.m3u8")!, height: 1080),
+            WebVideoQuality(url: fixed, height: 1080),
+            WebVideoQuality(url: URL(string: "https://cdn.example.test/480.m3u8")!, height: 480)]
+        let choices = WebVideoQuality.available(values, current: current)
+        XCTAssertEqual(choices.map(\.label), ["1080p", "480p"])
+        XCTAssertEqual(choices.first { $0.height == 1080 }?.url, fixed, "Prefer a fixed MP4 over an adaptive playlist for an exact resolution")
+        XCTAssertEqual(choices.first { $0.height == 480 }?.url, current)
+    }
+
+    func testCurrentHLSRemainsAutomaticInsteadOfMasqueradingAsTheSameFixedMP4Quality() {
+        let current = URL(string: "https://cdn.example.test/master.m3u8")!
+        let fixed = URL(string: "https://cdn.example.test/1080.mp4")!
+        let choices = WebVideoQuality.available([WebVideoQuality(url: current, height: 1080), WebVideoQuality(url: fixed, height: 1080)], current: current)
+        XCTAssertEqual(choices.map(\.label), ["自动", "1080p"])
+        XCTAssertEqual(choices.first { $0.height == 1080 }?.url, fixed)
+    }
+
+    func testActualCurrentResolutionMergesTheUnlabelledSourceIntoItsQuality() {
+        let current = URL(string: "https://cdn.example.test/current.mp4")!
+        let choices = WebVideoQuality.available([
+            WebVideoQuality(url: current, height: nil),
+            WebVideoQuality(url: URL(string: "https://cdn.example.test/720.m3u8")!, height: 720),
+            WebVideoQuality(url: URL(string: "https://cdn.example.test/1080.mp4")!, height: 1080)
+        ], current: current, currentHeight: 720)
+        XCTAssertEqual(choices.map(\.label), ["1080p", "720p"])
+        XCTAssertEqual(choices.first { $0.height == 720 }?.url, current)
+    }
+
     func testVideoAnalysisFiltersOnlyKnownDurationsBelowTenSeconds() {
         func clip(_ id: String, duration: Double) -> WebVideoCandidate {
             WebVideoCandidate(documentID: "page", elementID: id, src: "https://example.com/\(id).mp4",
@@ -2081,7 +2113,8 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertNil(browser.nativeSession)
     }
 
-    private func qualityFixture(load: @escaping @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool)) -> (PlaybackModel, ControlledSeekPlayer, WebVideoQuality) {
+    private func qualityFixture(height: @escaping @MainActor (AVURLAsset) async throws -> Int? = { _ in 720 },
+                                load: @escaping @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool)) -> (PlaybackModel, ControlledSeekPlayer, WebVideoQuality) {
         let low = WebVideoQuality(url: URL(string: "https://media.example.test/240.mp4")!, height: 240)
         let high = WebVideoQuality(url: URL(string: "https://media.example.test/720.mp4")!, height: 720)
         let asset = AVURLAsset(url: low.url)
@@ -2090,7 +2123,7 @@ final class VideoFileStoreTests: XCTestCase {
         let player = ControlledSeekPlayer()
         player.replaceCurrentItem(with: ReadyQualityItem(asset: asset))
         let model = PlaybackModel(source: source, history: PlaybackHistory(), player: player,
-            loadQualityMetadata: load, makeQualityItem: { ReadyQualityItem(asset: $0) })
+            loadQualityMetadata: load, loadQualityHeight: height, makeQualityItem: { ReadyQualityItem(asset: $0) })
         model.isReady = true; model.duration = 100; model.position = 42; model.speed = 1.5
         return (model, player, high)
     }
@@ -2129,6 +2162,21 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(player.rate, 1.5)
         XCTAssertEqual(model.position, 42)
         XCTAssertNil(model.errorMessage)
+        model.stop()
+    }
+
+    func testIncorrectlyLabelledQualityCannotChangeTheItemOrSelectedLabel() async throws {
+        let (model, player, high) = qualityFixture(height: { _ in 480 }) { _ in
+            (true, CMTime(seconds: 100, preferredTimescale: 600), false)
+        }
+        let original = player.currentItem
+        player.rate = 1.5; model.isPlaying = true
+        model.switchQuality(high)
+        try await waitForWebCondition { model.qualityError != nil }
+        XCTAssertTrue(player.currentItem === original)
+        XCTAssertEqual(model.activeQualityURL, model.source.url)
+        XCTAssertEqual(model.qualityLabel, "240p")
+        XCTAssertEqual(player.rate, 1.5)
         model.stop()
     }
 

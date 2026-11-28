@@ -21,13 +21,15 @@ final class PlaybackModel {
     private(set) var activeQualityURL: URL
     private(set) var isSwitchingQuality = false
     private(set) var qualityError: String?
-    var qualityChoices: [WebVideoQuality] { source.qualities }
+    private(set) var sourcePixelHeight: Int?
+    var qualityChoices: [WebVideoQuality] { WebVideoQuality.available(source.qualities, current: source.url, currentHeight: sourcePixelHeight) }
     var qualityLabel: String { qualityChoices.first { $0.url == activeQualityURL }?.label ?? "清晰度" }
     @ObservationIgnored private var qualityTask: Task<Void, Never>?
     @ObservationIgnored private var qualityRequestID: UUID?
     @ObservationIgnored private var qualityAsset: AVURLAsset?
     @ObservationIgnored private let loadQualityMetadata: @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool)
     @ObservationIgnored private let makeQualityItem: @MainActor (AVURLAsset) -> AVPlayerItem
+    @ObservationIgnored private let loadQualityHeight: @MainActor (AVURLAsset) async throws -> Int?
     private var wasPlayingBeforeHold = false
     private var hasPrepared = false
     private var seekGeneration = 0
@@ -41,6 +43,7 @@ final class PlaybackModel {
 
     init(source: PlaybackSource, history: PlaybackHistory, player: AVPlayer? = nil,
          loadQualityMetadata: @escaping @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool) = { try await $0.load(.isPlayable, .duration, .hasProtectedContent) },
+         loadQualityHeight: @escaping @MainActor (AVURLAsset) async throws -> Int? = { try await WebVideoQuality.pixelHeight(of: $0) },
          makeQualityItem: @escaping @MainActor (AVURLAsset) -> AVPlayerItem = { AVPlayerItem(asset: $0) }) {
         self.source = source
         self.history = history
@@ -48,6 +51,7 @@ final class PlaybackModel {
         activeQualityURL = source.url
         self.loadQualityMetadata = loadQualityMetadata
         self.makeQualityItem = makeQualityItem
+        self.loadQualityHeight = loadQualityHeight
         self.player.actionAtItemEnd = .pause
     }
 
@@ -63,6 +67,10 @@ final class PlaybackModel {
                 return
             }
             duration = length.seconds
+            if source.localVideo == nil && source.url.pathExtension.lowercased() == "mp4" {
+                sourcePixelHeight = try? await loadQualityHeight(asset)
+                try Task.checkCancellation()
+            }
             let previousPosition = source.localVideo.map { history.position(for: $0) } ?? source.startPosition ?? 0
             let saved = source.localVideo == nil ? min(previousPosition, max(0, duration - 0.01)) : previousPosition
             if saved > 0 && saved < duration - (source.localVideo == nil ? 0 : 0.5) {
@@ -283,6 +291,12 @@ final class PlaybackModel {
                 guard qualityRequestID == requestID, isAppActive else { return }
                 guard playable, !protected, length.seconds.isFinite, length.seconds > 0,
                       abs(length.seconds - duration) <= max(2, duration * 0.01) else { throw CocoaError(.fileReadCorruptFile) }
+                let actualHeight = try await loadQualityHeight(asset)
+                try Task.checkCancellation()
+                guard qualityRequestID == requestID, isAppActive else { return }
+                if let expected = quality.height, let actualHeight, expected != actualHeight {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
                 // Keep the logical source and duration unchanged: timestamps,
                 // bookmark identity and history belong to the video, not a rendition.
                 previousItem = player.currentItem
@@ -308,6 +322,11 @@ final class PlaybackModel {
                 try Task.checkCancellation()
                 guard finished else { throw CocoaError(.fileReadUnknown) }
                 guard qualityRequestID == requestID, isAppActive else { throw CancellationError() }
+                if let expected = quality.height, actualHeight == nil {
+                    guard WebVideoQuality.pixelHeight(item.presentationSize) == expected else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
                 activeQualityURL = quality.url
                 position = returnPosition
                 switched = true

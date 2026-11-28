@@ -48,12 +48,15 @@ enum WebVideoScript {
             groups.push(options);
           }
         } catch (_) {}
-        const result = [], seen = new Set();
+        const result = [], byURL = new Map();
         for (const group of groups) {
           if (!group.some(value=>value?.url === source)) continue;
           for (const value of group) {
-            if (!value || (!value.height && value.url !== source) || seen.has(value.url)) continue;
-            result.push(value); seen.add(value.url);
+            if (!value || (!value.height && value.url !== source)) continue;
+            const existing = byURL.get(value.url);
+            if (existing) {
+              if (!existing.height && value.height) existing.height = value.height;
+            } else { result.push(value); byURL.set(value.url, value); }
           }
         }
         return result.length > 1 ? result.slice(0,12) : [];
