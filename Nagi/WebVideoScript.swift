@@ -8,6 +8,56 @@ enum WebVideoScript {
     (() => {
       if (globalThis.__nagiPlayerPhase) return;
       let timer;
+      function qualitiesFor(video, player, source) {
+        const groups = [];
+        function height(value) {
+          const label = String(value ?? '').trim();
+          if (/^4k$/i.test(label)) return 2160;
+          if (/^8k$/i.test(label)) return 4320;
+          const match = label.match(/\d+\s*[x×]\s*(\d+)/i) || label.match(/(\d{3,4})\s*p?/i);
+          const result = match ? Number(match[1]) : null;
+          return result >= 120 && result <= 8640 ? result : null;
+        }
+        function option(src, label) {
+          if (typeof src !== 'string' || src.length > 4096) return null;
+          try {
+            const url = new URL(src, document.baseURI);
+            if (url.protocol !== 'https:' || url.username || url.password) return null;
+            return {url:url.href, height:height(label)};
+          } catch (_) { return null; }
+        }
+        const nodes = [...video.querySelectorAll('source[src]')].slice(0,24);
+        groups.push(nodes.map(node=>option(node.src, node.getAttribute('size') || node.getAttribute('res') || node.getAttribute('label') || node.getAttribute('data-res'))));
+        try {
+          const sources = player?.currentSources?.();
+          if (Array.isArray(sources)) groups.push(sources.slice(0,24).map(s=>option(s.src,s.height || s.res || s.label)));
+          const ep = player?.EPvideo?.getSettings?.()?.sources;
+          if (Array.isArray(ep)) groups.push(ep.slice(0,24).map(s=>option(s.src,s.labelShort || s.label)));
+        } catch (_) {}
+        // The page-level family is accepted only if it contains this exact
+        // player's current URL. A preroll/iframe must not inherit main sources.
+        try {
+          if (typeof stream_data !== 'undefined' && stream_data && typeof stream_data === 'object') {
+            const options = [];
+            for (const key of Object.keys(stream_data).slice(0,24)) {
+              const values = stream_data[key];
+              for (const value of (Array.isArray(values) ? values : [values]).slice(0,4)) {
+                options.push(option(typeof value === 'string' ? value : value?.src, key));
+              }
+            }
+            groups.push(options);
+          }
+        } catch (_) {}
+        const result = [], seen = new Set();
+        for (const group of groups) {
+          if (!group.some(value=>value?.url === source)) continue;
+          for (const value of group) {
+            if (!value || (!value.height && value.url !== source) || seen.has(value.url)) continue;
+            result.push(value); seen.add(value.url);
+          }
+        }
+        return result.length > 1 ? result.slice(0,12) : [];
+      }
       function refresh() {
         for (const video of [...document.querySelectorAll('video')].slice(0, 64)) {
           const root = video.closest('.video-js');
@@ -20,13 +70,17 @@ enum WebVideoScript {
           } catch (_) {}
           const source = video.currentSrc || video.src || '';
           let configured = '';
+          let player;
           try {
-            const player = root?.id && globalThis.videojs?.getPlayer?.(root.id);
+            player = root?.id && globalThis.videojs?.getPlayer?.(root.id);
             if (root?.querySelectorAll('video').length === 1) configured = player?.currentSource?.()?.src || '';
           } catch (_) {}
           let phaseSource = source || video.querySelector('source[src]')?.src || configured;
+          try { phaseSource = phaseSource ? new URL(phaseSource, document.baseURI).href : ''; } catch (_) { phaseSource = ''; }
+          const qualities = qualitiesFor(video, player, phaseSource);
           for (const [key, value] of [['data-nagi-player-phase', phase], ['data-nagi-phase-source', phaseSource],
-                                     ['data-nagi-configured-source', configured]]) {
+                                     ['data-nagi-configured-source', configured],
+                                     ['data-nagi-quality-source', phaseSource], ['data-nagi-qualities', JSON.stringify(qualities)]]) {
             if (video.getAttribute(key) !== value) video.setAttribute(key, value);
           }
         }
@@ -136,7 +190,12 @@ enum WebVideoScript {
         const unique = root && [...root.querySelectorAll('video')].filter(item => item.isConnected).length === 1;
         const interactionAt = interactions.get(video) || (unique && interactions.get(root)) || 0;
         const area = visible(video) ? width * height : 0;
+        let qualities = [];
+        if (video.getAttribute?.('data-nagi-quality-source') === source) {
+          try { const value = JSON.parse(video.getAttribute('data-nagi-qualities') || '[]'); if (Array.isArray(value)) qualities = value.slice(0,12); } catch (_) {}
+        }
         return { documentID, elementID: id, src: source, playerID: root ? playerIdentifiers.get(root) : null,
+          qualities,
           title: video.getAttribute?.('aria-label') || video.title || document.title || '',
           poster: video.poster || null, analysisPhase: phaseFor(video, source, area, true),
           currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
@@ -205,7 +264,7 @@ enum WebVideoScript {
       const observer = new MutationObserver(schedule);
       observer.observe(document, {childList: true, subtree: true, attributes: true,
         attributeFilter: ['class','style','hidden','aria-hidden','src','poster','data-ad-status','data-nagi-player-phase',
-                          'data-nagi-phase-source','data-nagi-configured-source']});
+                          'data-nagi-phase-source','data-nagi-configured-source','data-nagi-quality-source','data-nagi-qualities']});
       globalThis.__nagiVideo = {
         state,
         snapshot() { scan(); return [...videos.keys()].map(id => state(id)).filter(Boolean).sort((a,b) => b.interactionAt - a.interactionAt).slice(0,64); },

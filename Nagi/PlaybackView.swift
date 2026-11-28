@@ -6,7 +6,7 @@ enum VideoDisplayMode: String, CaseIterable, Identifiable {
     case fit = "适应", fill = "填充", stretch = "拉伸", wide = "16:9", classic = "4:3"
     var id: String { rawValue }
 }
-private enum PlayerMenu: String, Identifiable { case settings, speed, display, playlist, timepoints; var id: String { rawValue } }
+private enum PlayerMenu: String, Identifiable { case settings, speed, display, playlist, timepoints, quality; var id: String { rawValue } }
 private struct OnlineCoverRequest {
     let id = UUID()
     let videoID: UUID
@@ -108,11 +108,12 @@ struct PlaybackView: View {
         switch selected {
         case .playlist: playlistPanel()
         case .timepoints: timepointPanel()
+        case .quality: qualityPanel()
         case .settings, .speed, .display: playerPanel(selected)
         }
     }
 
-    var body: some View {
+    private var playerLayout: some View {
         GeometryReader { geometry in
             let safeArea = controlInsets(geometry.safeAreaInsets)
             let fullCanvas = landscape || dismissal.awaitingPortrait
@@ -161,6 +162,10 @@ struct PlaybackView: View {
         .persistentSystemOverlays(landscape || dismissal.awaitingPortrait ? .hidden : .automatic)
         .background(ShakeDetector(onShake: onShake).frame(width: 0, height: 0))
         .background(SystemVolumeSlider(level: requestedVolume).frame(width: 1, height: 1).opacity(0.01).accessibilityHidden(true))
+    }
+
+    private var playbackSessionView: some View {
+        playerLayout
         .onAppear {
             originalBrightness = ScreenOrientation.scene?.screen.brightness
             landscape = false
@@ -172,7 +177,9 @@ struct PlaybackView: View {
             session.onSaveProgress = { [weak library = library, weak session] position, duration in
                 guard let library, let session, let page = session.source.pageURL else { return }
                 let id = session.source.savedVideoID ?? library.online.matching(page: page, media: session.source.url, unlocked: library.vault.isUnlocked)?.id
-                if let id { try? library.online.saveProgress(id, position: position, duration: duration, unlocked: library.vault.isUnlocked) }
+                if let id, library.online.item(id, unlocked: library.vault.isUnlocked) != nil {
+                    try? library.online.saveProgress(id, position: position, duration: duration, unlocked: library.vault.isUnlocked)
+                }
             }
             session.isAppActive = scenePhase == .active
             await session.run()
@@ -182,6 +189,7 @@ struct PlaybackView: View {
             await library.captureOnlineCover(id: request.videoID, asset: request.asset, time: request.time)
         }
         .task(id: controlsState.revision) {
+            guard !playback.isSwitchingQuality else { return }
             guard controlsState.canAutoHide(isPlaying: playback.isPlaying, isScrubbing: playback.isScrubbing,
                                             hasMenu: menu != nil) else { return }
             let revision = controlsState.revision
@@ -215,6 +223,10 @@ struct PlaybackView: View {
                 close()
             }
         }
+        .onChange(of: playback.qualityError) { _, message in
+            if let message { notifyTimepoint(message) }
+        }
+        .onChange(of: playback.isSwitchingQuality) { _, _ in showControls() }
         .onChange(of: playback.position) { _, position in
             if scrubPreview.isVisible { scrubPreview.request(at: position, duration: playback.duration) }
         }
@@ -244,6 +256,10 @@ struct PlaybackView: View {
             if let item = notification.object as? AVPlayerItem, item === playback.player.currentItem { playback.didFinish() }
         }
         .onChange(of: menu) { _, _ in showControls() }
+    }
+
+    var body: some View {
+        playbackSessionView
         .overlay {
             GeometryReader { geometry in
                 let dockedPanel = landscape && geometry.size.width > geometry.size.height && menu != nil
@@ -346,7 +362,7 @@ struct PlaybackView: View {
                 }.padding(32)
             }
             if controlsState.isVisible {
-                chrome(safeArea: landscape ? safeArea : EdgeInsets())
+                chrome(safeArea: landscape ? safeArea : EdgeInsets(), width: size.width)
             }
             if let feedback {
                 Text(feedback).font(.subheadline.monospacedDigit()).padding(14)
@@ -406,8 +422,10 @@ struct PlaybackView: View {
             .disabled(!playback.isReady || !canAccessTimepoints)
     }
 
-    private func chrome(safeArea: EdgeInsets) -> some View {
-        VStack(spacing: 0) {
+    private func chrome(safeArea: EdgeInsets, width: CGFloat) -> some View {
+        let count: CGFloat = isWebPlayback ? 7 : 5
+        let controlWidth = min(44, max(32, (width - max(24, safeArea.leading) - max(24, safeArea.trailing) - 16) / count))
+        return VStack(spacing: 0) {
             if landscape {
                 HStack(spacing: 12) {
                     iconButton("chevron.left", label: returnLabel, action: close)
@@ -436,7 +454,7 @@ struct PlaybackView: View {
                 CompactPlaybackSlider(
                     value: $playback.position,
                     upperBound: max(playback.duration, 1),
-                    enabled: playback.isReady && playback.errorMessage == nil,
+                    enabled: playback.isReady && playback.errorMessage == nil && !playback.isSwitchingQuality,
                     onEditingChanged: { editing in
                         if editing {
                             skipFeedback.clear()
@@ -475,29 +493,39 @@ struct PlaybackView: View {
                 }.font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
                 HStack(spacing: 0) {
                     HStack(spacing: 4) {
-                        iconButton("gobackward.10", label: "后退 10 秒") { skip(by: -10) }
-                        iconButton(playback.isPlaying ? "pause.fill" : "play.fill", label: playback.isPlaying ? "暂停" : "播放") {
+                        iconButton("gobackward.10", label: "后退 10 秒", width: controlWidth) { skip(by: -10) }
+                        iconButton(playback.isPlaying ? "pause.fill" : "play.fill", label: playback.isPlaying ? "暂停" : "播放", width: controlWidth) {
                             playback.togglePlayback(); showControls()
                         }
-                        iconButton("goforward.10", label: "快进 10 秒") { skip(by: 10) }
+                        iconButton("goforward.10", label: "快进 10 秒", width: controlWidth) { skip(by: 10) }
                     }
                     .disabled(!playback.isReady || playback.errorMessage != nil)
-                    Spacer(minLength: 24)
-                    HStack(spacing: 4) {
+                    Spacer(minLength: 8)
+                    HStack(spacing: 0) {
                         if isWebPlayback && playback.source.pageURL != nil {
                             iconButton(onlineRecord == nil ? "star" : "star.fill",
-                                       label: onlineRecord == nil ? "收藏视频" : "视频已收藏") {
-                                saveOnlineVideo(updating: false)
+                                       label: onlineRecord == nil ? "收藏视频" : "取消收藏视频", width: controlWidth) {
+                                toggleOnlineBookmark()
                                 showControls()
                             }
                             .foregroundStyle(onlineRecord == nil ? .white : NagiStyle.accent)
                             .disabled(!playback.isReady || playback.errorMessage != nil)
                         }
                         let saved = timepoints.contains { $0.time.rounded(.down) == playback.position.rounded(.down) }
-                        iconButton(saved ? "bookmark.fill" : "bookmark", label: saved ? "当前时间点已收藏" : "收藏当前时间点", action: saveTimepoint)
+                        iconButton(saved ? "bookmark.fill" : "bookmark", label: saved ? "当前时间点已收藏" : "收藏当前时间点", width: controlWidth, action: saveTimepoint)
                             .foregroundStyle(saved ? NagiStyle.accent : .white)
                             .disabled(!playback.isReady || !canAccessTimepoints || playback.errorMessage != nil || playback.isScrubbing)
-                        iconButton(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: landscape ? "退出全屏" : "全屏播放") {
+                        if isWebPlayback {
+                            Button { menu = .quality; showControls() } label: {
+                                Group {
+                                    if playback.isSwitchingQuality { ProgressView().tint(.white) }
+                                    else { Text(playback.qualityLabel == "默认" ? "清晰度" : playback.qualityLabel).font(.system(size: 12, weight: .medium)) }
+                                }.frame(width: controlWidth, height: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("选择清晰度，当前\(playback.qualityLabel)")
+                            .disabled(!playback.isReady || playback.isSwitchingQuality || playback.errorMessage != nil)
+                        }
+                        iconButton(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: landscape ? "退出全屏" : "全屏播放", width: controlWidth) {
                             if isBrowserPlayback && landscape { close() }
                             else {
                                 landscape.toggle()
@@ -645,6 +673,17 @@ struct PlaybackView: View {
         }
     }
 
+    private func toggleOnlineBookmark() {
+        guard playback.isReady, playback.errorMessage == nil else { return }
+        if let video = onlineRecord {
+            do {
+                try library.online.trash(video.id, unlocked: library.vault.isUnlocked)
+                savedOnlineID = nil; coverRequest = nil
+                notifyTimepoint("已移入回收站")
+            } catch { notifyTimepoint("无法取消收藏，请重试。") }
+        } else { saveOnlineVideo(updating: false) }
+    }
+
     private func saveOnlineVideo(updating: Bool) {
         guard playback.isReady, playback.errorMessage == nil, let page = playback.source.pageURL else { return }
         do {
@@ -652,7 +691,7 @@ struct PlaybackView: View {
             if updating, let target = updateTarget {
                 try library.online.update(target.id, pageURL: page, mediaURL: playback.source.url,
                     cookieHost: playback.source.cookieHost, title: playback.source.title,
-                    duration: playback.duration, unlocked: library.vault.isUnlocked)
+                    duration: playback.duration, unlocked: library.vault.isUnlocked, qualities: playback.source.qualities)
                 id = target.id
                 let resume = target.position < playback.duration - 0.5 ? target.position : 0
                 playback.seek(to: resume, resumeAfterSeek: playback.isPlaying || playback.player.rate > 0)
@@ -660,7 +699,8 @@ struct PlaybackView: View {
             } else {
                 let result = try library.online.add(pageURL: page, mediaURL: playback.source.url,
                     cookieHost: playback.source.cookieHost, title: playback.source.title,
-                    duration: playback.duration, position: playback.position, timepointKey: timepointKey)
+                    duration: playback.duration, position: playback.position, timepointKey: timepointKey, qualities: playback.source.qualities)
+                guard result.video.deletedAt == nil else { notifyTimepoint("此视频已在回收站中，可前往恢复。"); return }
                 id = result.video.id
                 notifyTimepoint(result.inserted ? "已收藏视频" : "已收藏")
             }
@@ -739,6 +779,31 @@ struct PlaybackView: View {
         timepointNoticeRevision = UUID()
     }
 
+    private func qualityPanel() -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("清晰度").font(.headline)
+                Spacer()
+                iconButton("xmark", label: "关闭清晰度选项") { menu = nil }
+            }
+            if playback.qualityChoices.count < 2 {
+                Text(playback.source.savedVideoID == nil ? "当前来源没有其他可用清晰度。" : "该收藏未包含其他清晰度，可从来源网页重新分析。")
+                    .font(.subheadline).foregroundStyle(NagiStyle.secondary)
+                if let video = onlineRecord {
+                    Button("前往来源网页") { library.sourceRequestID = video.id; close() }
+                        .font(.subheadline).foregroundStyle(NagiStyle.accent).frame(minHeight: 44)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+                ForEach(playback.qualityChoices) { quality in
+                    option(quality.label, selected: playback.activeQualityURL == quality.url) {
+                        playback.switchQuality(quality); menu = nil; showControls()
+                    }.disabled(playback.isSwitchingQuality)
+                }
+            }
+        }.padding(.horizontal, 16).padding(.top, 8)
+    }
+
     private func playerPanel(_ selected: PlayerMenu) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
@@ -795,9 +860,9 @@ struct PlaybackView: View {
         }.buttonStyle(.plain)
     }
 
-    private func iconButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ icon: String, label: String, width: CGFloat = 44, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 20)).frame(width: 44, height: 44).contentShape(Rectangle())
+            Image(systemName: icon).font(.system(size: 20)).frame(width: width, height: 44).contentShape(Rectangle())
         }.accessibilityLabel(label)
     }
 
@@ -847,7 +912,7 @@ struct PlaybackView: View {
     }
 
     private func drag(_ value: DragGesture.Value, size: CGSize) {
-        guard playback.isReady, playback.errorMessage == nil, !playback.temporarilyFast else { return }
+        guard playback.isReady, playback.errorMessage == nil, !playback.temporarilyFast, !playback.isSwitchingQuality else { return }
         if dragStart == nil {
             dragStart = playback.position
             dragAxis = abs(value.translation.width) > abs(value.translation.height)

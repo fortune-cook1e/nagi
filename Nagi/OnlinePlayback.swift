@@ -78,7 +78,7 @@ extension LibraryModel {
         let start = video.position < duration.seconds - 0.5 ? video.position : 0
         return PlaybackSource(webURL: video.mediaURL, title: video.title, asset: asset, startPosition: start,
             pageURL: video.pageURL, cookieHost: video.cookieHost, savedVideoID: video.id,
-            savedTimepointKey: video.timepointKey, isPrivate: video.isPrivate)
+            savedTimepointKey: video.timepointKey, isPrivate: video.isPrivate, qualities: video.qualities ?? [])
     }
     func playbackItems(for source: PlaybackSource) -> [LibraryVideoItem] {
         if source.isPrivate {

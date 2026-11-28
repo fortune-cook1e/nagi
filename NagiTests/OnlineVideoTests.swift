@@ -38,6 +38,10 @@ final class OnlineVideoTests: XCTestCase {
             let duplicate = try add(store)
             XCTAssertEqual(duplicate.id, video.id)
             XCTAssertTrue(duplicate.isPrivate)
+            let hiddenDuplicate = try store.add(pageURL: video.pageURL, mediaURL: video.mediaURL,
+                cookieHost: video.cookieHost, title: "Same", duration: 120, position: 0, timepointKey: "unused",
+                qualities: [WebVideoQuality(url: URL(string: "https://cdn.example.com/high.mp4")!, height: 1080)])
+            XCTAssertNil(hiddenDuplicate.video.qualities, "Public collection must not mutate a private bookmark's metadata")
             try store.trash(video.id, unlocked: true)
             XCTAssertEqual(try add(store).id, video.id)
             let reopened = OnlineVideoStore(root: root)
@@ -94,6 +98,40 @@ final class OnlineVideoTests: XCTestCase {
                 title: "Invalid", duration: 100, position: 0, timepointKey: "invalid"))
         }
     }
+    func testQualityMetadataSurvivesReloadUnfavoriteAndTrashRestore() throws {
+        try withStore { store, root in
+            let first = try add(store)
+            let high = WebVideoQuality(url: URL(string: "https://cdn.example.com/high.mp4")!, height: 1080)
+            let updated = try store.add(pageURL: first.pageURL, mediaURL: first.mediaURL, cookieHost: first.cookieHost,
+                title: "Same clip", duration: 120, position: 0, timepointKey: "must-not-replace", qualities: [high])
+            XCTAssertFalse(updated.inserted)
+            XCTAssertEqual(updated.video.id, first.id)
+            XCTAssertEqual(updated.video.timepointKey, first.timepointKey)
+            XCTAssertEqual(updated.video.position, 12)
+            try store.trash(first.id, unlocked: false)
+            let reopened = OnlineVideoStore(root: root)
+            XCTAssertNil(reopened.item(first.id, unlocked: false))
+            let trashed = try XCTUnwrap(reopened.trashItems(unlocked: true).first)
+            XCTAssertEqual(trashed.qualities?.first { $0.url == high.url }, high)
+            XCTAssertEqual(trashed.timepointKey, first.timepointKey)
+            try reopened.restore(first.id, unlocked: true)
+            XCTAssertEqual(reopened.item(first.id, unlocked: false)?.qualities, trashed.qualities)
+        }
+    }
+
+    func testOldBookmarksWithoutQualityMetadataRemainReadable() throws {
+        try withStore { store, root in
+            let first = try add(store)
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("videos.json"))) as? [[String: Any]])
+            for index in json.indices { json[index].removeValue(forKey: "qualities") }
+            try JSONSerialization.data(withJSONObject: json).write(to: root.appendingPathComponent("videos.json"))
+            let reloaded = OnlineVideoStore(root: root)
+            XCTAssertNil(reloaded.loadError)
+            XCTAssertEqual(reloaded.item(first.id, unlocked: false)?.id, first.id)
+            XCTAssertNil(reloaded.item(first.id, unlocked: false)?.qualities)
+        }
+    }
+
     func testSignedURLsStayDistinctAndAnUpdateCannotOverwriteAnotherRecord() throws {
         try withStore { store, _ in
             let first = try add(store)

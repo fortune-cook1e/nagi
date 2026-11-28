@@ -913,6 +913,17 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertTrue(state.finish(next))
     }
 
+    func testVideoAnalysisFiltersOnlyKnownDurationsBelowTenSeconds() {
+        func clip(_ id: String, duration: Double) -> WebVideoCandidate {
+            WebVideoCandidate(documentID: "page", elementID: id, src: "https://example.com/\(id).mp4",
+                title: id, currentTime: 0, duration: duration, paused: true, area: 100,
+                protected: false, userInitiated: false, event: "candidate", analysisPhase: .unknown)
+        }
+        let result = WebVideoAnalysis.visibleVideos([clip("short", duration: 9.99), clip("ten", duration: 10),
+            clip("unknown", duration: 0), clip("long", duration: 100)])
+        XCTAssertEqual(result.map(\.elementID), ["ten", "unknown", "long"])
+    }
+
     func testNativeVideoSelectionUsesTheExplicitTargetAndRejectsKnownAds() {
         func candidate(_ id: String, phase: WebVideoPhase, interaction: Double, area: Double = 100,
                        paused: Bool = false) -> WebVideoCandidate {
@@ -1850,6 +1861,39 @@ final class VideoFileStoreTests: XCTestCase {
         webView.stopLoading()
     }
 
+    func testWebKitQualityChoicesStayBoundToTheExactPlayerSource() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(TestWebMessageSink(), contentWorld: .defaultClient, name: "nagiVideo")
+        configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.playerPhaseSource,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.source,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 600), configuration: configuration)
+        defer { webView.stopLoading() }
+        webView.loadHTMLString("""
+        <html><body><div id="main-player" class="video-js"><video id="main" preload="none" src="https://media.example.test/240.mp4"></video></div>
+        <div id="ad-player" class="video-js"><video id="ad" preload="none" src="https://ads.example.test/ad.mp4"></video></div>
+        <script>
+        window.stream_data={'240p':['https://media.example.test/240.mp4'],'720p':['https://media.example.test/720.mp4']};
+        window.videojs={getPlayer:id=>id==='main-player'?{
+          currentSource:()=>({src:'https://media.example.test/240.mp4'}),
+          EPvideo:{getSettings:()=>({sources:[{src:'https://media.example.test/240.mp4',labelShort:'240p'},
+            {src:'https://media.example.test/480.mp4',labelShort:'480p'}]})}
+        }: {currentSource:()=>({src:'https://ads.example.test/ad.mp4'})}};
+        </script></body></html>
+        """, baseURL: URL(string: "https://example.test/watch")!)
+        try await waitForWebCondition { !webView.isLoading && webView.url != nil }
+        _ = try await webView.callAsyncJavaScript("globalThis.__nagiPlayerPhase.refresh();", arguments: [:], in: nil, contentWorld: .page)
+        let result = try await webView.callAsyncJavaScript("""
+        return globalThis.__nagiVideo.snapshot().map(v=>({src:v.src, qualities:v.qualities ?? []}));
+        """, arguments: [:], in: nil, contentWorld: .defaultClient) as? [[String: Any]]
+        let main = result?.first { ($0["src"] as? String)?.contains("240.mp4") == true }
+        let options = main?["qualities"] as? [[String: Any]] ?? []
+        XCTAssertEqual(Set(options.compactMap { $0["height"] as? Int }), [240, 480, 720])
+        let ad = result?.first { ($0["src"] as? String)?.contains("ad.mp4") == true }
+        XCTAssertTrue((ad?["qualities"] as? [[String: Any]] ?? []).isEmpty, "Ads must never borrow the main video's quality family")
+    }
+
     func testWebKitAnalysisFindsUnplayedSourceWithoutStartingTheVideo() async throws {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(TestWebMessageSink(), contentWorld: .defaultClient, name: "nagiVideo")
@@ -2021,6 +2065,123 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertTrue(store.items(privateSpace: false, unlocked: false).isEmpty)
         browser.webView(browser.webView, didStartProvisionalNavigation: nil)
         XCTAssertNil(browser.videoAnalysis, "Navigation must invalidate the old page's results")
+    }
+
+    func testAnalysisDropsAnUnknownDurationThatValidatesBelowTenSeconds() async throws {
+        let browser = try await analysisFixture { _ in (true, CMTime(seconds: 9.5, preferredTimescale: 600), false) }
+        defer { browser.dispose() }
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let selected = try XCTUnwrap(browser.videoAnalysis?.videos.first)
+        browser.selectAnalyzedVideo(selected.id, action: .save, store: store)
+        try await waitForWebCondition { browser.videoAnalysis?.message != nil }
+        XCTAssertFalse(browser.videoAnalysis?.videos.contains { $0.id == selected.id } == true)
+        XCTAssertTrue(store.items(privateSpace: false, unlocked: false).isEmpty)
+        XCTAssertNil(browser.nativeSession)
+    }
+
+    private func qualityFixture(load: @escaping @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool)) -> (PlaybackModel, ControlledSeekPlayer, WebVideoQuality) {
+        let low = WebVideoQuality(url: URL(string: "https://media.example.test/240.mp4")!, height: 240)
+        let high = WebVideoQuality(url: URL(string: "https://media.example.test/720.mp4")!, height: 720)
+        let asset = AVURLAsset(url: low.url)
+        let source = PlaybackSource(webURL: low.url, title: "Quality fixture", asset: asset, startPosition: 42,
+            savedTimepointKey: "stable-timepoints", qualities: [low, high])
+        let player = ControlledSeekPlayer()
+        player.replaceCurrentItem(with: ReadyQualityItem(asset: asset))
+        let model = PlaybackModel(source: source, history: PlaybackHistory(), player: player,
+            loadQualityMetadata: load, makeQualityItem: { ReadyQualityItem(asset: $0) })
+        model.isReady = true; model.duration = 100; model.position = 42; model.speed = 1.5
+        return (model, player, high)
+    }
+
+    func testQualitySwitchPreservesPositionSpeedPauseAndLogicalVideoIdentity() async throws {
+        for playing in [true, false] {
+            let (model, player, high) = qualityFixture { _ in (true, CMTime(seconds: 100, preferredTimescale: 600), false) }
+            player.rate = playing ? 1.5 : 0; model.isPlaying = playing
+            let original = model.source.url
+            model.switchQuality(high)
+            try await waitForWebCondition { player.requestedTime != nil }
+            XCTAssertEqual(player.requestedTime?.seconds, 42)
+            player.completeSeek(true)
+            try await waitForWebCondition { !model.isSwitchingQuality }
+            XCTAssertEqual(model.activeQualityURL, high.url)
+            XCTAssertEqual(model.position, 42)
+            XCTAssertEqual(model.duration, 100)
+            XCTAssertEqual(player.rate, playing ? 1.5 : 0)
+            XCTAssertEqual(model.source.url, original)
+            XCTAssertEqual(model.source.savedTimepointKey, "stable-timepoints")
+            XCTAssertNil(model.qualityError)
+            model.stop()
+        }
+    }
+
+    func testFailedQualityValidationLeavesTheOriginalVideoPlaying() async throws {
+        let (model, player, high) = qualityFixture { _ in throw URLError(.badServerResponse) }
+        player.rate = 1.5; model.isPlaying = true
+        let original = player.currentItem
+        model.switchQuality(WebVideoQuality(url: URL(string: "https://ads.example.test/foreign.mp4")!, height: 720))
+        XCTAssertFalse(model.isSwitchingQuality, "Only variants in the selected video's quality family may be used")
+        model.switchQuality(high)
+        try await waitForWebCondition { model.qualityError != nil }
+        XCTAssertTrue(player.currentItem === original)
+        XCTAssertEqual(model.activeQualityURL, model.source.url)
+        XCTAssertEqual(player.rate, 1.5)
+        XCTAssertEqual(model.position, 42)
+        XCTAssertNil(model.errorMessage)
+        model.stop()
+    }
+
+    func testQualitySwitchUsesTheLatestPositionAndPauseWhileLoading() async throws {
+        var reply: CheckedContinuation<(Bool, CMTime, Bool), Error>?
+        let (model, player, high) = qualityFixture { _ in try await withCheckedThrowingContinuation { reply = $0 } }
+        player.rate = 1.5; model.isPlaying = true
+        model.switchQuality(high)
+        try await waitForWebCondition { reply != nil }
+        model.position = 55
+        model.pause()
+        reply?.resume(returning: (true, CMTime(seconds: 100, preferredTimescale: 600), false))
+        try await waitForWebCondition { player.requestedTime != nil }
+        XCTAssertEqual(player.requestedTime?.seconds, 55)
+        player.completeSeek(true)
+        try await waitForWebCondition { !model.isSwitchingQuality }
+        XCTAssertEqual(model.activeQualityURL, high.url)
+        XCTAssertEqual(player.rate, 0)
+        model.stop()
+    }
+
+    func testQualitySeekFailureRestoresTheOriginalItemAndPosition() async throws {
+        let (model, player, high) = qualityFixture { _ in (true, CMTime(seconds: 100, preferredTimescale: 600), false) }
+        player.rate = 1.5; model.isPlaying = true
+        let original = player.currentItem
+        model.switchQuality(high)
+        try await waitForWebCondition { player.requestedTime != nil }
+        XCTAssertFalse(player.currentItem === original)
+        player.completeSeek(false)
+        try await waitForWebCondition { model.qualityError != nil && !model.isSwitchingQuality }
+        XCTAssertTrue(player.currentItem === original)
+        XCTAssertEqual(model.activeQualityURL, model.source.url)
+        XCTAssertEqual(player.requestedTime?.seconds, 42)
+        player.completeSeek(true)
+        try await waitForWebCondition { !model.isScrubbing }
+        XCTAssertEqual(player.rate, 1.5)
+        XCTAssertNil(model.errorMessage)
+        model.stop()
+    }
+
+    func testQualitySwitchCannotReplaceThePlayerAfterBackgroundCancellation() async throws {
+        var reply: CheckedContinuation<(Bool, CMTime, Bool), Error>?
+        let (model, player, high) = qualityFixture { _ in try await withCheckedThrowingContinuation { reply = $0 } }
+        let original = player.currentItem
+        model.switchQuality(high)
+        try await waitForWebCondition { reply != nil }
+        model.isAppActive = false; model.pause()
+        reply?.resume(returning: (true, CMTime(seconds: 100, preferredTimescale: 600), false))
+        try await waitForWebCondition { !model.isSwitchingQuality }
+        XCTAssertTrue(player.currentItem === original)
+        XCTAssertEqual(model.activeQualityURL, model.source.url)
+        XCTAssertEqual(player.rate, 0)
+        model.stop()
     }
 
     func testBrowserToolbarsStayCollapsedUntilHomeAndResetForNewSession() throws {
@@ -2227,6 +2388,13 @@ private final class ControlledSeekPlayer: AVPlayer, @unchecked Sendable {
     // AVPlayer's overrides are nonisolated; stateLock protects all mutable test-double state.
     nonisolated(unsafe) private var storedRate: Float = 0
     nonisolated(unsafe) private var storedTime: CMTime?
+    nonisolated(unsafe) private var storedItem: AVPlayerItem?
+    override var currentItem: AVPlayerItem? {
+        stateLock.lock(); defer { stateLock.unlock() }; return storedItem
+    }
+    override func replaceCurrentItem(with item: AVPlayerItem?) {
+        stateLock.lock(); storedItem = item; stateLock.unlock()
+    }
     var requestedTime: CMTime? {
         stateLock.lock(); defer { stateLock.unlock() }; return storedTime
     }
@@ -2249,6 +2417,10 @@ private final class ControlledSeekPlayer: AVPlayer, @unchecked Sendable {
         stateLock.unlock()
         callback?(finished)
     }
+}
+
+private final class ReadyQualityItem: AVPlayerItem, @unchecked Sendable {
+    override var status: AVPlayerItem.Status { .readyToPlay }
 }
 
 #if canImport(UIKit)

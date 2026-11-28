@@ -14,6 +14,7 @@ struct OnlineVideo: Codable, Identifiable, Equatable, Sendable {
     var deletedAt: Date?
     let timepointKey: String
     var hasCover = false
+    var qualities: [WebVideoQuality]?
     var resumePosition: Double { position < duration - 0.5 ? max(0, position) : 0 }
     var progress: Double { duration > 0 ? min(max(position / duration, 0), 1) : 0 }
     func remainingDays(now: Date = .now) -> Int {
@@ -63,23 +64,35 @@ final class OnlineVideoStore {
     }
 
     func add(pageURL: URL, mediaURL: URL, cookieHost: String, title: String, duration: Double,
-             position: Double, timepointKey: String) throws -> (video: OnlineVideo, inserted: Bool) {
+             position: Double, timepointKey: String, qualities: [WebVideoQuality] = []) throws -> (video: OnlineVideo, inserted: Bool) {
         guard Self.valid(page: pageURL, media: mediaURL, duration: duration), position.isFinite else { throw CocoaError(.fileReadUnsupportedScheme) }
-        if let duplicate = records.first(where: { $0.pageURL == pageURL && $0.mediaURL == mediaURL }) { return (duplicate, false) }
-        let video = OnlineVideo(id: UUID(), pageURL: pageURL, mediaURL: mediaURL, cookieHost: cookieHost,
+        let options = WebVideoQuality.available(qualities, current: mediaURL)
+        if let duplicate = records.first(where: { $0.pageURL == pageURL && $0.mediaURL == mediaURL }) {
+            // Refresh only the quality metadata of an ordinary active bookmark.
+            // Adding a public URL must never restore or mutate a hidden record.
+            if !duplicate.isPrivate, duplicate.deletedAt == nil, options.count > 1, options != duplicate.qualities {
+                try change(duplicate.id, unlocked: false) { $0.qualities = options }
+                return (records.first { $0.id == duplicate.id }!, false)
+            }
+            return (duplicate, false)
+        }
+        var video = OnlineVideo(id: UUID(), pageURL: pageURL, mediaURL: mediaURL, cookieHost: cookieHost,
             title: title.isEmpty ? (pageURL.host ?? "") : title, duration: duration,
             position: max(0, position), createdAt: .now, timepointKey: timepointKey)
+        video.qualities = options.count > 1 ? options : nil
         try commit(records + [video])
         return (video, true)
     }
     func update(_ id: UUID, pageURL: URL, mediaURL: URL, cookieHost: String, title: String,
-                duration: Double, unlocked: Bool) throws {
+                duration: Double, unlocked: Bool, qualities: [WebVideoQuality] = []) throws {
         guard Self.valid(page: pageURL, media: mediaURL, duration: duration) else { throw CocoaError(.fileReadUnsupportedScheme) }
         if records.contains(where: { $0.id != id && $0.pageURL == pageURL && $0.mediaURL == mediaURL }) { throw CocoaError(.fileWriteFileExists) }
         try change(id, unlocked: unlocked) {
             guard $0.deletedAt == nil else { throw CocoaError(.fileNoSuchFile) }
             $0.pageURL = pageURL; $0.mediaURL = mediaURL; $0.cookieHost = cookieHost
             $0.title = title; $0.duration = duration
+            let options = WebVideoQuality.available(qualities, current: mediaURL)
+            $0.qualities = options.count > 1 ? options : nil
         }
     }
     func saveProgress(_ id: UUID, position: Double, duration: Double, unlocked: Bool) throws {

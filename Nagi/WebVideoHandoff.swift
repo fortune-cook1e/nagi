@@ -38,6 +38,7 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
     var analysisPhase: WebVideoPhase?
     var poster: String?
     var playerID: String?
+    var qualities: [WebVideoQuality]?
     var canAnalyze: Bool { !src.isEmpty && [.content, .unknown].contains(analysisPhase ?? phase) }
     var analysisRestriction: String? {
         if protected { return "受保护的视频，需在网页中播放。" }
@@ -86,7 +87,7 @@ struct WebVideoAnalysis: Identifiable {
     static func visibleVideos(_ candidates: [WebVideoCandidate]) -> [WebVideoCandidate] {
         var seen = Set<String>()
         return candidates.filter { candidate in
-            guard candidate.canAnalyze else { return false }
+            guard candidate.canAnalyze, !(candidate.duration.isFinite && candidate.duration > 0 && candidate.duration < 10) else { return false }
             // Only collapse a proven duplicate within the same player. Equal
             // titles or URLs in separate players are not sufficient evidence.
             let key = candidate.documentID + "/" + (candidate.playerID ?? candidate.elementID) + "/" + candidate.src

@@ -416,7 +416,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard let element = body["elementID"] as? String else { return }
         let key = document + "/" + element
         if body["removed"] as? Bool == true { detectedVideos.removeValue(forKey: key); return }
-        guard let data = try? JSONSerialization.data(withJSONObject: body), data.count < 16_384,
+        guard let data = try? JSONSerialization.data(withJSONObject: body), data.count < 65_536,
               let candidate = try? JSONDecoder().decode(WebVideoCandidate.self, from: data) else { return }
         if candidate.src.isEmpty { detectedVideos.removeValue(forKey: key); return }
         if detectedVideos.count >= 64 && detectedVideos[key] == nil {
@@ -558,11 +558,21 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
                 return
             }
             guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
+            guard duration.seconds >= 10 else {
+                failPreparation(token, notice: "此视频不足 10 秒，已过滤。")
+                videoAnalysis?.videos.removeAll { $0.id == video.candidate.id }
+                videoAnalysis?.message = "此视频不足 10 秒，已过滤。"
+                return
+            }
             if let store, let pageURL = videoAnalysis?.pageURL {
                 let source = PlaybackSource(webURL: url, title: fresh.title, asset: asset, startPosition: fresh.currentTime, pageURL: pageURL)
                 let result = try store.add(pageURL: pageURL, mediaURL: url, cookieHost: video.cookieHost,
                     title: source.title, duration: duration.seconds, position: fresh.currentTime,
-                    timepointKey: source.timepointIdentity + "|duration:\(duration.seconds.bitPattern)")
+                    timepointKey: source.timepointIdentity + "|duration:\(duration.seconds.bitPattern)", qualities: fresh.qualities ?? [])
+                guard result.video.deletedAt == nil else {
+                    failPreparation(token, notice: "此视频已在回收站中，请先恢复。")
+                    return
+                }
                 if let cover, result.inserted { try? store.attachCover(cover, id: result.video.id, unlocked: false) }
                 videoAnalysis?.savedIDs.insert(video.candidate.id)
                 if let index = videoAnalysis?.videos.firstIndex(where: { $0.id == video.candidate.id }) {
@@ -608,7 +618,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             updateMediaState()
             let source = PlaybackSource(webURL: url, title: fresh.title.isEmpty ? title : fresh.title,
                                         asset: asset, startPosition: fresh.currentTime, pageURL: self.url,
-                                        cookieHost: video.cookieHost)
+                                        cookieHost: video.cookieHost, qualities: fresh.qualities ?? [])
             queuedNativeSession = WebPlaybackSession(id: token, source: source)
             videoAnalysis = nil
         } catch {

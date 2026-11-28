@@ -260,10 +260,9 @@ struct BrowserView: View {
             .accessibilityLabel("查看 \(tabCount) 个标签页")
             .frame(maxWidth: .infinity)
             Button { editingAddress = false; browser.openVideoAnalysis() } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "rectangle").resizable().frame(width: 23, height: 16).offset(x: -2, y: -3)
-                    Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold))
-                        .padding(2).background(NagiStyle.background, in: Circle()).offset(x: 4, y: 3)
+                ZStack {
+                    Image(systemName: "viewfinder").font(.system(size: 24, weight: .regular))
+                    Image(systemName: "play.fill").font(.system(size: 9))
                 }.frame(width: 24, height: 24)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
                 .foregroundStyle(browser.hasVideoCandidate ? NagiStyle.accent : Color.white)

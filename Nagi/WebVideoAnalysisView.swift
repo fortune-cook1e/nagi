@@ -24,6 +24,9 @@ struct WebVideoAnalysisView: View {
             }
             .padding(.leading, 20).padding(.trailing, 8).padding(.top, 12)
             if let analysis = browser.videoAnalysis {
+                if let message = analysis.message, !analysis.videos.isEmpty {
+                    Text(message).font(.caption).foregroundStyle(NagiStyle.secondary).padding(.horizontal, 20).padding(.bottom, 8)
+                }
                 if analysis.isScanning {
                     VStack(spacing: 14) {
                         ProgressView().tint(NagiStyle.accent)
