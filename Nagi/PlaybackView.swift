@@ -50,6 +50,7 @@ struct PlaybackView: View {
     @State private var requestedVolume: Float?
     @State private var originalBrightness: CGFloat?
     @State private var suppressTapUntil = Date.distantPast
+    @State private var minimizingToMiniPlayer = false
 
     init(video: VideoFile, library: LibraryModel, onShake: @escaping () -> Void) {
         self.library = library
@@ -68,6 +69,15 @@ struct PlaybackView: View {
         _playback = State(initialValue: PlaybackModel(source: webSession.source, history: library.history))
         onShake = {}
         onWebFinish = onFinish
+    }
+
+    init(miniPlayer: MiniPlayerSession, library: LibraryModel, onShake: @escaping () -> Void) {
+        self.library = library
+        self.updateOnlineID = miniPlayer.updateOnlineID
+        _scrubPreview = State(initialValue: ScrubPreviewModel(asset: miniPlayer.playback.source.asset))
+        _timepointCapture = State(initialValue: TimepointThumbnailCapture(asset: miniPlayer.playback.source.asset, store: library.timepoints))
+        _playback = State(initialValue: miniPlayer.playback)
+        self.onShake = onShake
     }
 
     private var isWebPlayback: Bool { playback.source.localVideo == nil }
@@ -167,6 +177,9 @@ struct PlaybackView: View {
     private var playbackSessionView: some View {
         playerLayout
         .onAppear {
+            if let existing = library.miniPlayer, existing.playback !== playback {
+                library.stopMiniPlayer()
+            }
             originalBrightness = ScreenOrientation.scene?.screen.brightness
             landscape = false
             ScreenOrientation.set(landscape: false)
@@ -304,8 +317,10 @@ struct PlaybackView: View {
             if library.activePlaybackSource?.asset === playback.source.asset { library.activePlaybackSource = nil }
             timepointCapture.clear()
             scrubPreview.clear()
-            playback.stop()
-            onWebFinish?(playback.position, playback.errorMessage != nil)
+            if !minimizingToMiniPlayer {
+                playback.stop()
+                onWebFinish?(playback.position, playback.errorMessage != nil)
+            }
             UIApplication.shared.isIdleTimerDisabled = false
             if let originalBrightness { ScreenOrientation.scene?.screen.brightness = originalBrightness }
             if ScreenOrientation.allowed != .portrait { ScreenOrientation.set(landscape: false) }
@@ -825,6 +840,14 @@ struct PlaybackView: View {
                         .disabled(!playback.isReady || playback.errorMessage != nil)
                         Divider()
                     }
+                    if !playback.source.isPrivate {
+                        Button { minimizeToMiniPlayer() } label: {
+                            HStack { Text("小窗播放"); Spacer(); Image(systemName: "pip.enter") }
+                                .padding(.vertical, 16).contentShape(Rectangle())
+                        }
+                        .disabled(!playback.isReady || playback.errorMessage != nil)
+                        Divider()
+                    }
                     Button { menu = .speed } label: {
                         HStack { Text("倍速"); Spacer(); Text(String(format: "%g×", playback.speed)) }
                             .padding(.vertical, 16).contentShape(Rectangle())
@@ -888,10 +911,19 @@ struct PlaybackView: View {
     }
 
     private func showControls() { controlsState.show() }
-    private func close() {
+    private func minimizeToMiniPlayer() {
+        guard !playback.source.isPrivate, playback.isReady, playback.errorMessage == nil else { return }
+        minimizingToMiniPlayer = true
+        library.startMiniPlayer(playback: playback, updateOnlineID: updateOnlineID)
+        close(stoppingPlayback: false)
+    }
+
+    private func close() { close(stoppingPlayback: true) }
+
+    private func close(stoppingPlayback: Bool) {
         guard !dismissal.awaitingPortrait else { return }
         scrubPreview.clear()
-        playback.stop()
+        if stoppingPlayback { playback.stop() }
         menu = nil
         if dismissal.requestClose(isPortrait: viewportIsPortrait) {
             ScreenOrientation.set(landscape: false)
@@ -1007,7 +1039,7 @@ private struct PlayerSurface: UIViewRepresentable {
     }
 }
 
-private final class VideoSurfaceView: UIView {
+final class VideoSurfaceView: UIView {
     let videoLayer = AVPlayerLayer()
     var mode = VideoDisplayMode.fit
     override init(frame: CGRect) {

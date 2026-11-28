@@ -48,6 +48,14 @@ struct RootView: View {
             selection = .videos
             Task { await library.importVideos([url]) }
         }
+        .overlay {
+            if let mini = library.miniPlayer {
+                MiniPlayerOverlay(session: mini, library: library)
+            }
+        }
+        .fullScreenCover(item: $library.expandedMiniPlayer) { session in
+            PlaybackView(miniPlayer: session, library: library, onShake: {})
+        }
     }
     private func updateBrowserActivity() {
         browser.setActive(selection == .browser && scenePhase == .active)

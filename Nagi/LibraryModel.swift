@@ -2,6 +2,12 @@ import Foundation
 import Observation
 import AVFoundation
 
+struct MiniPlayerSession: Identifiable {
+    let id = UUID()
+    let playback: PlaybackModel
+    let updateOnlineID: UUID?
+}
+
 @MainActor
 @Observable
 final class LibraryModel {
@@ -12,6 +18,8 @@ final class LibraryModel {
     let online = OnlineVideoStore()
     var showingOnline = false
     var onlineSession: WebPlaybackSession?
+    var miniPlayer: MiniPlayerSession?
+    var expandedMiniPlayer: MiniPlayerSession?
     @ObservationIgnored var activePlaybackSource: PlaybackSource?
     var suspendedOnlineID: UUID?
     var loadingOnlineID: UUID?
@@ -39,6 +47,25 @@ final class LibraryModel {
     var displayedVideos: [VideoFile] { showingPrivate ? (vault.isUnlocked ? privateVideos : []) : videos }
 
     init(directory: URL = .documentsDirectory) { store = VideoFileStore(directory: directory) }
+
+    func startMiniPlayer(playback: PlaybackModel, updateOnlineID: UUID? = nil) {
+        guard !playback.source.isPrivate else { return }
+        if let existing = miniPlayer, existing.playback !== playback {
+            existing.playback.stop()
+        }
+        miniPlayer = MiniPlayerSession(playback: playback, updateOnlineID: updateOnlineID)
+    }
+
+    func stopMiniPlayer() {
+        miniPlayer?.playback.stop()
+        miniPlayer = nil
+    }
+
+    func expandMiniPlayer() {
+        guard let session = miniPlayer else { return }
+        miniPlayer = nil
+        expandedMiniPlayer = session
+    }
 
     func playlist(for video: VideoFile) -> [VideoFile] {
         PlaybackPlaylist.videos(for: video, ordinary: videos, privateVideos: privateVideos,

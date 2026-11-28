@@ -150,4 +150,34 @@ final class OnlineVideoTests: XCTestCase {
             XCTAssertNotNil(store.item(second.id, unlocked: false))
         }
     }
+
+    @MainActor
+    func testMiniPlayerRejectsPrivatePlaybackAndSupportsExpandAndStop() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = LibraryModel(directory: dir)
+        let url = URL(string: "https://cdn.example.com/clip.mp4")!
+
+        let privatePlayback = PlaybackModel(
+            source: PlaybackSource(webURL: url, title: "Private", asset: AVURLAsset(url: url), startPosition: 0, isPrivate: true),
+            history: library.history
+        )
+        library.startMiniPlayer(playback: privatePlayback)
+        XCTAssertNil(library.miniPlayer)
+
+        let ordinaryPlayback = PlaybackModel(
+            source: PlaybackSource(webURL: url, title: "Ordinary", asset: AVURLAsset(url: url), startPosition: 0, isPrivate: false),
+            history: library.history
+        )
+        library.startMiniPlayer(playback: ordinaryPlayback)
+        XCTAssertTrue(library.miniPlayer?.playback === ordinaryPlayback)
+
+        library.expandMiniPlayer()
+        XCTAssertNil(library.miniPlayer)
+        XCTAssertTrue(library.expandedMiniPlayer?.playback === ordinaryPlayback)
+
+        library.startMiniPlayer(playback: ordinaryPlayback)
+        library.stopMiniPlayer()
+        XCTAssertNil(library.miniPlayer)
+    }
 }

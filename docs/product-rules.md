@@ -11,6 +11,7 @@ Approved behavior to preserve, not a feature backlog. Report discrepancies befor
 - In landscape, playlist/timepoint/settings panels take real space on the right and resize the video area, without an unused outer strip. Portrait panels remain compact, below half the screen.
 - Timepoints have small thumbnails and circular progress markers. Locked private content must not expose its timepoints.
 - Offer one choice per resolution. Verify the actual resolution when switching; on failure retain the previous video, position and playback intent. Do not claim an unverified HLS rendition is a fixed resolution.
+- Non-private playback can minimize from More settings into a draggable, pinch-resizable in-app floating mini-player (freely positioned within the safe area, matching video aspect ratio up to screen width with edge margin) across tabs; private videos cannot enter mini-player mode.
 
 ## Browser and online videos
 
