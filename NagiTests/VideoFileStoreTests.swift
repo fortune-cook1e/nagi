@@ -1125,6 +1125,7 @@ final class VideoFileStoreTests: XCTestCase {
             var innerWidth = 800, innerHeight = 600;
             var crypto = {randomUUID: () => 'document'};
             var performance = {now: () => 100};
+            function URL(value) { this.href = value; }
             var MutationObserver = function() { this.observe = () => {}; };
             var video = {isConnected:true, currentSrc:'https://example.com/a.mp4', src:'',
               currentTime:10, duration:100, paused:false, mediaKeys:null,
@@ -1847,6 +1848,179 @@ final class VideoFileStoreTests: XCTestCase {
         let main = try await phase()
         XCTAssertEqual(main, "content")
         webView.stopLoading()
+    }
+
+    func testWebKitAnalysisFindsUnplayedSourceWithoutStartingTheVideo() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(TestWebMessageSink(), contentWorld: .defaultClient, name: "nagiVideo")
+        configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.source,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 600), configuration: configuration)
+        defer { webView.stopLoading() }
+        webView.loadHTMLString("""
+        <html><body><video id="main" preload="none" title="Main clip" poster="https://example.test/cover.jpg" style="width:320px;height:180px">
+        <source src="https://media.example.test/main.mp4"></video></body></html>
+        """, baseURL: URL(string: "https://example.test/watch")!)
+        try await waitForWebCondition { !webView.isLoading && webView.url != nil }
+        let result = try await webView.callAsyncJavaScript("""
+        const video = document.getElementById('main');
+        let plays = 0; video.play = () => { plays++; return Promise.resolve(); };
+        Object.defineProperties(video, {currentSrc:{get:()=>''}, readyState:{get:()=>0}, played:{get:()=>({length:0})}});
+        const candidate = globalThis.__nagiVideo.snapshot()[0];
+        return {src:candidate.src, analysisPhase:candidate.analysisPhase ?? null, title:candidate.title,
+                poster:candidate.poster ?? null, plays, userInitiated:candidate.userInitiated};
+        """, arguments: [:], in: nil, contentWorld: .defaultClient) as? [String: Any]
+        XCTAssertEqual(result?["src"] as? String, "https://media.example.test/main.mp4")
+        XCTAssertEqual(result?["analysisPhase"] as? String, "unknown")
+        XCTAssertEqual(result?["title"] as? String, "Main clip")
+        XCTAssertEqual(result?["poster"] as? String, "https://example.test/cover.jpg")
+        XCTAssertEqual(result?["plays"] as? Int, 0)
+        XCTAssertEqual(result?["userInitiated"] as? Bool, false)
+    }
+
+    private func analysisFixture(load: @escaping @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool)) async throws -> BrowserModel {
+        let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let browser = BrowserModel(store: BrowserStore(fileURL: directory.appendingPathComponent("browser.json")), loadVideoMetadata: load)
+        browser.setActive(true)
+        browser.prepareNewWindow(url: URL(string: "https://example.test/watch")!)
+        browser.webView.frame = CGRect(x: 0, y: 0, width: 400, height: 600)
+        browser.webView.loadHTMLString("""
+        <html><body><div class="video-js">
+        <video id="main" title="Same title" preload="none"><source src="https://media.example.test/a.mp4"></video>
+        <video title="Duplicate" preload="none" src="https://media.example.test/a.mp4"></video></div>
+        <video title="Same title" preload="none" src="https://media.example.test/b.mp4"></video>
+        <div data-ad-slot="preroll"><video preload="none" src="https://media.example.test/ad.mp4"></video></div>
+        <script>window.plays=0;HTMLMediaElement.prototype.play=()=>{window.plays++;return Promise.resolve();};</script>
+        </body></html>
+        """, baseURL: URL(string: "https://example.test/watch")!)
+        try await waitForWebCondition { browser.url != nil && !browser.isLoading }
+        browser.openVideoAnalysis()
+        try await waitForWebCondition { browser.videoAnalysis?.isScanning == false }
+        return browser
+    }
+
+    func testAnalysisSavesOnlyTheChosenUnplayedVideoWithoutOpeningAPlayer() async throws {
+        var requests: [URL] = []
+        let browser = try await analysisFixture { asset in
+            requests.append(asset.url)
+            return (true, CMTime(seconds: 100, preferredTimescale: 600), false)
+        }
+        defer { browser.dispose() }
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let videos = try XCTUnwrap(browser.videoAnalysis?.videos)
+        XCTAssertEqual(videos.count, 2, "Hide known ads and collapse only proven same-player duplicates")
+        XCTAssertEqual(Set(videos.map(\.src)).count, 2, "Equal titles in different players must not merge")
+        XCTAssertTrue(requests.isEmpty, "Opening the list must not validate every video")
+        let selected = try XCTUnwrap(videos.first { $0.src.hasSuffix("b.mp4") })
+        XCTAssertFalse(selected.userInitiated)
+        browser.selectAnalyzedVideo(selected.id, action: .save, store: store)
+        try await waitForWebCondition { browser.videoAnalysis?.savedIDs.contains(selected.id) == true }
+        XCTAssertEqual(requests.map(\.lastPathComponent), ["b.mp4"])
+        XCTAssertEqual(store.items(privateSpace: false, unlocked: false).map(\.mediaURL), [selected.nativeURL!])
+        XCTAssertEqual(store.items(privateSpace: false, unlocked: false).first?.duration, 100)
+        XCTAssertNotNil(browser.videoAnalysis)
+        XCTAssertNil(browser.nativeSession)
+        let plays = try await browser.webView.callAsyncJavaScript("return window.plays;", arguments: [:], in: nil, contentWorld: .page) as? Int
+        XCTAssertEqual(plays, 0)
+        browser.dismissVideoAnalysis()
+        XCTAssertNil(browser.videoAnalysis)
+    }
+
+    func testAnalysisPresentsTheChosenVideoOnlyAfterTheSheetDismisses() async throws {
+        var requests: [URL] = []
+        let browser = try await analysisFixture { asset in
+            requests.append(asset.url)
+            return (true, CMTime(seconds: 100, preferredTimescale: 600), false)
+        }
+        defer { browser.dispose() }
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let selected = try XCTUnwrap(browser.videoAnalysis?.videos.first { $0.src.hasSuffix("b.mp4") })
+        browser.selectAnalyzedVideo(selected.id, action: .play, store: store)
+        try await waitForWebCondition { browser.videoAnalysis == nil }
+        XCTAssertNil(browser.nativeSession, "Do not present a player over a sheet that is still dismissing")
+        browser.videoAnalysisDidDismiss()
+        XCTAssertEqual(browser.nativeSession?.source.url, selected.nativeURL)
+        XCTAssertEqual(requests, [selected.nativeURL!])
+        XCTAssertTrue(store.items(privateSpace: false, unlocked: false).isEmpty)
+        browser.recordNativeExit(position: 0, failed: false)
+        browser.finishNativePlayback()
+        XCTAssertNil(browser.nativeSession)
+    }
+
+    func testAnalysisDoesNotSaveALateResultAfterSwitchingAway() async throws {
+        var reply: CheckedContinuation<(Bool, CMTime, Bool), Error>?
+        let browser = try await analysisFixture { _ in
+            try await withCheckedThrowingContinuation { reply = $0 }
+        }
+        defer { browser.dispose() }
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let selected = try XCTUnwrap(browser.videoAnalysis?.videos.first)
+        browser.selectAnalyzedVideo(selected.id, action: .save, store: store)
+        try await waitForWebCondition { reply != nil }
+        browser.setActive(false)
+        reply?.resume(returning: (true, CMTime(seconds: 100, preferredTimescale: 600), false))
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertNil(browser.videoAnalysis)
+        XCTAssertNil(browser.nativeSession)
+        XCTAssertTrue(store.items(privateSpace: false, unlocked: false).isEmpty)
+        XCTAssertFalse(browser.isPreparingNativePlayback)
+    }
+
+    func testAnalysisRejectsAChangedSourceAfterValidation() async throws {
+        var reply: CheckedContinuation<(Bool, CMTime, Bool), Error>?
+        let browser = try await analysisFixture { _ in
+            try await withCheckedThrowingContinuation { reply = $0 }
+        }
+        defer { browser.dispose() }
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let selected = try XCTUnwrap(browser.videoAnalysis?.videos.first { $0.src.hasSuffix("b.mp4") })
+        browser.selectAnalyzedVideo(selected.id, action: .save, store: store)
+        try await waitForWebCondition { reply != nil }
+        _ = try await browser.webView.callAsyncJavaScript("document.querySelector('video[src$=\"b.mp4\"]').src='https://media.example.test/replaced.mp4';", arguments: [:], in: nil, contentWorld: .page)
+        reply?.resume(returning: (true, CMTime(seconds: 100, preferredTimescale: 600), false))
+        try await waitForWebCondition { browser.videoAnalysis?.errors[selected.id] != nil }
+        XCTAssertTrue(store.items(privateSpace: false, unlocked: false).isEmpty)
+        XCTAssertNil(browser.nativeSession)
+    }
+
+    func testAnalysisIncludesAnEmbeddedFrameWithoutPlayingItsVideo() async throws {
+        let browser = try await analysisFixture { _ in XCTFail("Scanning must not load video metadata"); throw CancellationError() }
+        defer { browser.dispose() }
+        _ = try await browser.webView.callAsyncJavaScript("""
+        await new Promise(resolve => {
+          const frame=document.createElement('iframe');
+          frame.onload=resolve;
+          frame.srcdoc='<video title="Embedded clip" preload="none" src="https://media.example.test/embedded.mp4"></video>';
+          document.body.appendChild(frame);
+        });
+        """, arguments: [:], in: nil, contentWorld: .page)
+        browser.refreshVideoAnalysis()
+        try await waitForWebCondition { browser.videoAnalysis?.isScanning == false }
+        XCTAssertTrue(browser.videoAnalysis?.videos.contains { $0.src.hasSuffix("embedded.mp4") } == true)
+    }
+
+    func testAnalysisShowsValidationFailureAndNeverSavesAnUnavailableVideo() async throws {
+        let browser = try await analysisFixture { _ in throw URLError(.badServerResponse) }
+        defer { browser.dispose() }
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let selected = try XCTUnwrap(browser.videoAnalysis?.videos.first)
+        browser.selectAnalyzedVideo(selected.id, action: .save, store: store)
+        try await waitForWebCondition { browser.videoAnalysis?.errors[selected.id] != nil }
+        XCTAssertNil(browser.videoAnalysis?.busyID)
+        XCTAssertNil(browser.nativeSession)
+        XCTAssertTrue(store.items(privateSpace: false, unlocked: false).isEmpty)
+        browser.webView(browser.webView, didStartProvisionalNavigation: nil)
+        XCTAssertNil(browser.videoAnalysis, "Navigation must invalidate the old page's results")
     }
 
     func testBrowserToolbarsStayCollapsedUntilHomeAndResetForNewSession() throws {

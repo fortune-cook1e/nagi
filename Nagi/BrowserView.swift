@@ -13,6 +13,7 @@ struct BookmarkDraft: Identifiable {
 
 struct BrowserView: View {
     let browser: BrowserModel
+    let onlineVideos: OnlineVideoStore
     let tabCount: Int
     var onNewTab: () -> Void
     var onShowTabs: () -> Void
@@ -121,6 +122,15 @@ struct BrowserView: View {
         .sheet(isPresented: $showingMenu, onDismiss: performMenuAction) {
             browserMenu
                 .presentationDetents([.height(210)])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(NagiStyle.surface)
+                .preferredColorScheme(.dark)
+        }
+        .sheet(item: Binding(get: { browser.videoAnalysis }, set: {
+            if $0 == nil && browser.videoAnalysis != nil { browser.dismissVideoAnalysis() }
+        }), onDismiss: { browser.videoAnalysisDidDismiss() }) { _ in
+            WebVideoAnalysisView(browser: browser, store: onlineVideos)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(NagiStyle.surface)
                 .preferredColorScheme(.dark)
@@ -249,16 +259,17 @@ struct BrowserView: View {
             }
             .accessibilityLabel("查看 \(tabCount) 个标签页")
             .frame(maxWidth: .infinity)
-            Button { editingAddress = false; browser.attemptNativePlayback() } label: {
-                Group {
-                    if browser.isPreparingNativePlayback { ProgressView().tint(NagiStyle.accent).controlSize(.small) }
-                    else { toolbarIcon("play.rectangle", width: 24, height: 19) }
-                }
+            Button { editingAddress = false; browser.openVideoAnalysis() } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "rectangle").resizable().frame(width: 23, height: 16).offset(x: -2, y: -3)
+                    Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .semibold))
+                        .padding(2).background(NagiStyle.background, in: Circle()).offset(x: 4, y: 3)
+                }.frame(width: 24, height: 24)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
                 .foregroundStyle(browser.hasVideoCandidate ? NagiStyle.accent : Color.white)
             }
-            .disabled(!browser.hasVideoCandidate || browser.isPreparingNativePlayback)
-            .accessibilityLabel("用 Nagi 播放")
+            .disabled(browser.showingHome || browser.isLoading || browser.isPreparingNativePlayback)
+            .accessibilityLabel("分析网页视频")
             .frame(maxWidth: .infinity)
             toolbarButton("line.3.horizontal", width: 22, height: 16, label: "打开浏览器菜单") {
                 editingAddress = false

@@ -26,7 +26,7 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
     let src: String
     let title: String
     let currentTime: Double
-    let duration: Double
+    var duration: Double
     let paused: Bool
     let area: Double
     let protected: Bool
@@ -35,6 +35,16 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
     var fullscreen = false
     var phase: WebVideoPhase = .unknown
     var interactionAt = 0.0
+    var analysisPhase: WebVideoPhase?
+    var poster: String?
+    var playerID: String?
+    var canAnalyze: Bool { !src.isEmpty && [.content, .unknown].contains(analysisPhase ?? phase) }
+    var analysisRestriction: String? {
+        if protected { return "受保护的视频，需在网页中播放。" }
+        if src.hasPrefix("blob:") { return "网页专用的视频来源，暂不支持原生播放或收藏。" }
+        if nativeURL == nil { return "没有可用的 HTTPS 视频来源。" }
+        return nil
+    }
     var canAttemptNativePlayback: Bool { phase == .content || phase == .unknown }
     var id: String { documentID + "/" + elementID + "/" + src }
     var nativeURL: URL? {
@@ -58,6 +68,31 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
         }
     }
 
+}
+
+enum WebVideoAction { case play, save }
+
+struct WebVideoAnalysis: Identifiable {
+    let id = UUID()
+    let pageURL: URL
+    var videos: [WebVideoCandidate] = []
+    var isScanning = true
+    var busyID: String?
+    var action: WebVideoAction?
+    var errors: [String: String] = [:]
+    var savedIDs: Set<String> = []
+    var message: String?
+
+    static func visibleVideos(_ candidates: [WebVideoCandidate]) -> [WebVideoCandidate] {
+        var seen = Set<String>()
+        return candidates.filter { candidate in
+            guard candidate.canAnalyze else { return false }
+            // Only collapse a proven duplicate within the same player. Equal
+            // titles or URLs in separate players are not sufficient evidence.
+            let key = candidate.documentID + "/" + (candidate.playerID ?? candidate.elementID) + "/" + candidate.src
+            return seen.insert(key).inserted
+        }
+    }
 }
 
 struct WebVideoHandoffState {

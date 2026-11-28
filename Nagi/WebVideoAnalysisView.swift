@@ -1,0 +1,138 @@
+import SwiftUI
+import UIKit
+
+struct WebVideoAnalysisView: View {
+    let browser: BrowserModel
+    let store: OnlineVideoStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("网页视频").font(.headline)
+                if let count = browser.videoAnalysis?.videos.count, count > 0 {
+                    Text("\(count)").font(.subheadline.monospacedDigit()).foregroundStyle(NagiStyle.secondary)
+                }
+                Spacer()
+                Button { browser.refreshVideoAnalysis() } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("重新分析视频")
+                .disabled(browser.videoAnalysis?.isScanning == true || browser.videoAnalysis?.busyID != nil)
+                Button { browser.dismissVideoAnalysis() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }.accessibilityLabel("关闭视频分析")
+            }
+            .padding(.leading, 20).padding(.trailing, 8).padding(.top, 12)
+            if let analysis = browser.videoAnalysis {
+                if analysis.isScanning {
+                    VStack(spacing: 14) {
+                        ProgressView().tint(NagiStyle.accent)
+                        Text("正在分析…").font(.subheadline).foregroundStyle(NagiStyle.secondary)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if analysis.videos.isEmpty {
+                    VStack(spacing: 14) {
+                        Image(systemName: "video.slash").font(.system(size: 30)).foregroundStyle(NagiStyle.secondary)
+                        Text(analysis.message ?? "未发现可用的视频来源").font(.headline)
+                        Text("请在网页启动目标视频后重新分析。")
+                            .font(.subheadline).foregroundStyle(NagiStyle.secondary).multilineTextAlignment(.center)
+                    }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 18) {
+                            ForEach(analysis.videos, id: \.id) { video in
+                                WebVideoAnalysisRow(video: video, pageURL: analysis.pageURL,
+                                    saved: isSaved(video, analysis: analysis),
+                                    action: analysis.busyID == video.id ? analysis.action : nil,
+                                    disabled: analysis.busyID != nil,
+                                    error: analysis.errors[video.id]) { action, cover in
+                                        browser.selectAnalyzedVideo(video.id, action: action, store: store, cover: cover)
+                                    }
+                            }
+                        }.padding(.horizontal, 20).padding(.top, 12).padding(.bottom, 28)
+                    }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .background(NagiStyle.surface)
+        .buttonStyle(.plain)
+    }
+
+    private func isSaved(_ video: WebVideoCandidate, analysis: WebVideoAnalysis) -> Bool {
+        if analysis.savedIDs.contains(video.id) { return true }
+        guard let url = video.nativeURL else { return false }
+        return store.matching(page: analysis.pageURL, media: url, unlocked: false) != nil
+    }
+}
+
+private struct WebVideoAnalysisRow: View {
+    let video: WebVideoCandidate
+    let pageURL: URL
+    let saved: Bool
+    let action: WebVideoAction?
+    let disabled: Bool
+    let error: String?
+    let select: (WebVideoAction, Data?) -> Void
+    @State private var cover: Data?
+    private var posterURL: URL? {
+        guard let value = video.poster, let url = URL(string: value), BrowserAddress.isBrowsableURL(url) else { return nil }
+        return url
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                ZStack(alignment: .bottomTrailing) {
+                    ZStack {
+                        Color.black.opacity(0.3)
+                        if let cover, let image = UIImage(data: cover) {
+                            Image(uiImage: image).resizable().scaledToFill()
+                        } else { Image(systemName: "video").foregroundStyle(NagiStyle.secondary) }
+                    }
+                    .frame(width: 88, height: 56).clipped()
+                    if video.duration.isFinite && video.duration > 0 {
+                        Text(NagiStyle.timestamp(video.duration)).font(.system(size: 10).monospacedDigit())
+                            .padding(.horizontal, 4).padding(.vertical, 2).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3)).padding(4)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(video.title.isEmpty ? "网页视频" : video.title).font(.subheadline).lineLimit(2)
+                    Text(URL(string: video.src)?.host ?? pageURL.host ?? "")
+                        .font(.caption2).foregroundStyle(NagiStyle.secondary).lineLimit(1)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 0) {
+                    actionButton(.play, icon: "play.fill", label: "原生播放：\(video.title)")
+                    actionButton(.save, icon: saved ? "star.fill" : "star", label: saved ? "视频已收藏" : "收藏视频：\(video.title)")
+                }
+            }
+            if let reason = error ?? video.analysisRestriction {
+                Label(reason, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(NagiStyle.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task(id: posterURL) {
+            cover = nil
+            guard let posterURL else { return }
+            // Reuse the existing bounded, downsampled image loader. No video
+            // assets are requested until the user selects a row.
+            let data = await WebsiteIcon.download(posterURL)
+            guard !Task.isCancelled, let data, let image = UIImage(data: data) else { return }
+            cover = image.jpegData(compressionQuality: 0.55)
+        }
+    }
+
+    private func actionButton(_ value: WebVideoAction, icon: String, label: String) -> some View {
+        Button { select(value, cover) } label: {
+            Group {
+                if action == value { ProgressView().tint(NagiStyle.accent) }
+                else { Image(systemName: icon).font(.system(size: 18)) }
+            }
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .foregroundStyle(value == .save && saved ? NagiStyle.accent : .white)
+        .disabled(disabled || video.analysisRestriction != nil || (value == .save && saved))
+        .opacity(video.analysisRestriction == nil ? 1 : 0.35)
+        .accessibilityLabel(label)
+    }
+}

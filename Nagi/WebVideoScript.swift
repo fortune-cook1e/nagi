@@ -19,7 +19,14 @@ enum WebVideoScript {
             }
           } catch (_) {}
           const source = video.currentSrc || video.src || '';
-          for (const [key, value] of [['data-nagi-player-phase', phase], ['data-nagi-phase-source', source]]) {
+          let configured = '';
+          try {
+            const player = root?.id && globalThis.videojs?.getPlayer?.(root.id);
+            if (root?.querySelectorAll('video').length === 1) configured = player?.currentSource?.()?.src || '';
+          } catch (_) {}
+          let phaseSource = source || video.querySelector('source[src]')?.src || configured;
+          for (const [key, value] of [['data-nagi-player-phase', phase], ['data-nagi-phase-source', phaseSource],
+                                     ['data-nagi-configured-source', configured]]) {
             if (video.getAttribute(key) !== value) video.setAttribute(key, value);
           }
         }
@@ -43,7 +50,8 @@ enum WebVideoScript {
       const documentID = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
       const videos = new Map(), identifiers = new WeakMap(), hooked = new WeakSet();
       const interactions = new WeakMap(), adSources = new WeakMap();
-      let counter = 0, scheduled = false;
+      const playerIdentifiers = new WeakMap();
+      let counter = 0, playerCounter = 0, scheduled = false;
       function idFor(video) {
         if (!identifiers.has(video)) identifiers.set(video, 'v' + (++counter));
         const id = identifiers.get(video); videos.set(id, video); return id;
@@ -90,7 +98,13 @@ enum WebVideoScript {
       function playerRoot(video) {
         return video.closest?.('.video-js,.jwplayer,.html5-video-player,.fluid_video_wrapper,[data-player]');
       }
-      function phaseFor(video, source, area) {
+      function sourceFor(video) {
+        const source = video.currentSrc || video.src || video.querySelector?.('source[src]')?.getAttribute('src') ||
+                       video.getAttribute?.('data-nagi-configured-source') || '';
+        if (!source) return '';
+        try { return new URL(source, document.baseURI).href; } catch (_) { return ''; }
+      }
+      function phaseFor(video, source, area, analysis = false) {
         const marker = video.closest?.('[data-ad-slot],[data-ad-unit],[data-ad-status="playing"],.vjs-ad-playing,.vjs-ad-loading,.vjs-ad-waiting,.jw-flag-ads,.ad-showing,.ima-ad-container,.fluid_ad_container');
         const owner = playerRoot(video) || video;
         const root = owner === video ? video.parentElement : owner;
@@ -105,7 +119,8 @@ enum WebVideoScript {
           return 'advertisement';
         }
         // A disappearing Skip button is not evidence that the source changed.
-        if (!source || adSources.get(owner)?.has(source) || video.readyState < 2 || !(video.played?.length > 0)) return 'awaitingContent';
+        if (!source || adSources.get(owner)?.has(source)) return 'awaitingContent';
+        if (!analysis && (video.readyState < 2 || !(video.played?.length > 0))) return 'awaitingContent';
         if (knownPhase === 'content' || declaredContent(source)) return 'content';
         return 'unknown';
       }
@@ -115,13 +130,16 @@ enum WebVideoScript {
         const rect = video.getBoundingClientRect();
         const width = Math.max(0, Math.min(rect.right, innerWidth) - Math.max(rect.left, 0));
         const height = Math.max(0, Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0));
-        const source = video.currentSrc || video.src || '';
+        const source = sourceFor(video);
         const root = playerRoot(video);
+        if (root && !playerIdentifiers.has(root)) playerIdentifiers.set(root, 'p' + (++playerCounter));
         const unique = root && [...root.querySelectorAll('video')].filter(item => item.isConnected).length === 1;
         const interactionAt = interactions.get(video) || (unique && interactions.get(root)) || 0;
         const area = visible(video) ? width * height : 0;
-        return { documentID, elementID: id, src: source,
-          title: document.title || '', currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+        return { documentID, elementID: id, src: source, playerID: root ? playerIdentifiers.get(root) : null,
+          title: video.getAttribute?.('aria-label') || video.title || document.title || '',
+          poster: video.poster || null, analysisPhase: phaseFor(video, source, area, true),
+          currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
           duration: Number.isFinite(video.duration) ? video.duration : 0, paused: video.paused,
           area, protected: !!video.mediaKeys,
           userInitiated: interactionAt > 0, interactionAt, phase: phaseFor(video, source, area), event,
@@ -166,6 +184,7 @@ enum WebVideoScript {
       document.addEventListener('webkitfullscreenchange', publish, true);
       function scan() {
         scheduled = false;
+        window.webkit.messageHandlers.nagiVideo.postMessage({documentID, event:'frame'});
         for (const [id, video] of videos) if (!video.isConnected) {
           window.webkit.messageHandlers.nagiVideo.postMessage({documentID, elementID: id, removed: true});
           videos.delete(id);
@@ -185,7 +204,8 @@ enum WebVideoScript {
       globalThis.addEventListener?.('resize', schedule);
       const observer = new MutationObserver(schedule);
       observer.observe(document, {childList: true, subtree: true, attributes: true,
-        attributeFilter: ['class','style','hidden','aria-hidden','data-ad-status','data-nagi-player-phase','data-nagi-phase-source']});
+        attributeFilter: ['class','style','hidden','aria-hidden','src','poster','data-ad-status','data-nagi-player-phase',
+                          'data-nagi-phase-source','data-nagi-configured-source']});
       globalThis.__nagiVideo = {
         state,
         snapshot() { scan(); return [...videos.keys()].map(id => state(id)).filter(Boolean).sort((a,b) => b.interactionAt - a.interactionAt).slice(0,64); },
@@ -202,7 +222,7 @@ enum WebVideoScript {
         },
         restore(id, time, resume, expectedSource = null) {
           const video = videos.get(id);
-          if (!video || !video.isConnected || (expectedSource && (video.currentSrc || video.src) !== expectedSource)) return false;
+          if (!video || !video.isConnected || (expectedSource && sourceFor(video) !== expectedSource)) return false;
           if (Number.isFinite(time) && time >= 0) { try { video.currentTime = time; } catch (_) {} }
           if (resume) video.play().catch(() => {});
           return true;

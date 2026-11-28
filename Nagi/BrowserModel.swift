@@ -41,17 +41,25 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     private struct DetectedVideo {
         let candidate: WebVideoCandidate
-        let frame: WKFrameInfo
+        let frame: WKFrameInfo?
+        let cookieHost: String
     }
     private struct NativeContext {
         let token: UUID
         let video: DetectedVideo
         var position: Double
         var failed = false
+        let resumeOnFailure: Bool
     }
     var nativeSession: WebPlaybackSession?
     var updatingOnlineVideoID: UUID?
     private var detectedVideos: [String: DetectedVideo] = [:]
+    @ObservationIgnored private var detectedFrames: [String: WKFrameInfo] = [:]
+    private(set) var videoAnalysis: WebVideoAnalysis?
+    @ObservationIgnored private var analysisTask: Task<Void, Never>?
+    @ObservationIgnored private var analysisRequestID: UUID?
+    @ObservationIgnored private var queuedNativeSession: WebPlaybackSession?
+    @ObservationIgnored private let loadVideoMetadata: @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool)
     private var handoff = WebVideoHandoffState()
     @ObservationIgnored private var handoffTask: Task<Void, Never>?
     @ObservationIgnored private var timeoutTask: Task<Void, Never>?
@@ -61,9 +69,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     var hasVideoCandidate: Bool { !showingHome && !isLoading && detectedVideos.values.contains { $0.candidate.area > 0 } }
     var isPreparingNativePlayback: Bool { handoff.token != nil && nativeSession == nil }
 
-    init(store: BrowserStore, configuration: WKWebViewConfiguration = WKWebViewConfiguration(), downloads: BrowserDownloads = BrowserDownloads()) {
+    init(store: BrowserStore, configuration: WKWebViewConfiguration = WKWebViewConfiguration(), downloads: BrowserDownloads = BrowserDownloads(),
+         loadVideoMetadata: @escaping @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool) = { try await $0.load(.isPlayable, .duration, .hasProtectedContent) }) {
         self.store = store
         self.downloads = downloads
+        self.loadVideoMetadata = loadVideoMetadata
         // A new window inherits WebKit's configuration, but owns its own bridge.
         configuration.userContentController = WKUserContentController()
         configuration.allowsInlineMediaPlayback = true
@@ -113,6 +123,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         loadPage(url)
     }
     private func loadPage(_ url: URL) {
+        dismissVideoAnalysis()
         pendingUserURL = url
         blockedNavigation = nil
         requestedURL = url
@@ -125,6 +136,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         onStateChanged?(self)
     }
     func goBack() {
+        dismissVideoAnalysis()
         if showingHome && hasPage { showingHome = false; updateMediaState(); onStateChanged?(self) }
         else {
             pendingUserURL = webView.backForwardList.backItem?.url
@@ -132,6 +144,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
     func goForward() {
+        dismissVideoAnalysis()
         pendingUserURL = webView.backForwardList.forwardItem?.url
         webView.goForward()
     }
@@ -140,6 +153,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         toolbarsCollapsed.toggle()
     }
     func goHome() {
+        dismissVideoAnalysis()
         downloadGesture = nil
         cancelPreparation()
         webView.stopLoading()
@@ -152,6 +166,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         onStateChanged?(self)
     }
     func reload() {
+        dismissVideoAnalysis()
         if loadFailed, let requestedURL { open(requestedURL) }
         else if webView.url != nil { webView.reload() }
         else if let requestedURL { open(requestedURL) }
@@ -159,6 +174,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func stop() { webView.stopLoading(); syncState() }
     func setActive(_ active: Bool) {
         self.active = active
+        if !active { dismissVideoAnalysis() }
         if !active { downloadGesture = nil }
         if !active { blockedNavigation = nil }
         if !active && nativeContext == nil { cancelPreparation() }
@@ -173,6 +189,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     private func syncState() {
         if preservingPageAfterBlock && webView.url == committedURL { preservingPageAfterBlock = false }
         url = preservingPageAfterBlock ? committedURL : webView.url
+        if let analysis = videoAnalysis, analysis.pageURL != url { dismissVideoAnalysis() }
         title = webView.title ?? ""
         progress = webView.estimatedProgress
         isLoading = webView.isLoading
@@ -316,6 +333,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func dispose() {
+        dismissVideoAnalysis()
         blockedNavigation = nil
         pendingUserURL = nil
         iconTask?.cancel()
@@ -345,6 +363,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         return components.url
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        dismissVideoAnalysis()
         iconTask?.cancel()
         loadFailed = false
         cancelPreparation()
@@ -387,12 +406,14 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         navigationFailed(error)
     }
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { loadFailed = true; syncState() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { dismissVideoAnalysis(); loadFailed = true; syncState() }
     fileprivate func receiveVideoMessage(_ message: WKScriptMessage) {
         guard message.webView === webView, active, !showingHome, nativeContext == nil,
               message.frameInfo.securityOrigin.protocol == "https",
               let body = message.body as? [String: Any],
-              let document = body["documentID"] as? String, let element = body["elementID"] as? String else { return }
+              let document = body["documentID"] as? String else { return }
+        if detectedFrames.count < 32 || detectedFrames[document] != nil { detectedFrames[document] = message.frameInfo }
+        guard let element = body["elementID"] as? String else { return }
         let key = document + "/" + element
         if body["removed"] as? Bool == true { detectedVideos.removeValue(forKey: key); return }
         guard let data = try? JSONSerialization.data(withJSONObject: body), data.count < 16_384,
@@ -403,66 +424,123 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
                   let oldest = detectedVideos.min(by: { $0.value.candidate.interactionAt < $1.value.candidate.interactionAt })?.key else { return }
             detectedVideos.removeValue(forKey: oldest)
         }
-        detectedVideos[key] = DetectedVideo(candidate: candidate, frame: message.frameInfo)
+        detectedVideos[key] = DetectedVideo(candidate: candidate, frame: message.frameInfo, cookieHost: message.frameInfo.securityOrigin.host)
     }
 
-    func attemptNativePlayback() {
-        guard active, !showingHome, !isLoading, nativeContext == nil, let token = handoff.begin() else { return }
+    func openVideoAnalysis() {
+        guard active, !showingHome, !isLoading, nativeContext == nil,
+              let pageURL = url, BrowserAddress.isBrowsableURL(pageURL) else { return }
+        videoAnalysis = WebVideoAnalysis(pageURL: pageURL)
+        refreshVideoAnalysis()
+    }
+
+    func refreshVideoAnalysis() {
+        guard let analysis = videoAnalysis, active, !showingHome else { return }
+        cancelPreparation()
+        analysisTask?.cancel()
+        let requestID = UUID()
+        analysisRequestID = requestID
+        videoAnalysis?.isScanning = true
+        videoAnalysis?.videos = []
+        videoAnalysis?.errors = [:]
+        videoAnalysis?.message = nil
+        analysisTask = Task { [weak self] in
+            guard let self else { return }
+            let timeout = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                guard let self, analysisRequestID == requestID else { return }
+                analysisTask?.cancel(); analysisRequestID = nil
+                videoAnalysis?.isScanning = false
+                videoAnalysis?.message = "分析超时，请重新分析。"
+            }
+            defer { timeout.cancel() }
+            let fresh = await refreshCandidates()
+            guard !Task.isCancelled, analysisRequestID == requestID, videoAnalysis?.id == analysis.id else { return }
+            detectedVideos = Dictionary(fresh.map { ($0.candidate.documentID + "/" + $0.candidate.elementID, $0) }, uniquingKeysWith: { _, new in new })
+            videoAnalysis?.videos = WebVideoAnalysis.visibleVideos(fresh.map(\.candidate))
+            videoAnalysis?.isScanning = false
+            analysisRequestID = nil
+        }
+    }
+
+    func dismissVideoAnalysis() {
+        guard videoAnalysis != nil || queuedNativeSession != nil else { return }
+        analysisRequestID = nil
+        analysisTask?.cancel(); analysisTask = nil
+        if let queued = queuedNativeSession { abandonPreparedContext(queued.id) }
+        queuedNativeSession = nil
+        cancelPreparation()
+        videoAnalysis = nil
+    }
+
+    func videoAnalysisDidDismiss() {
+        // Present only after UIKit has finished dismissing the analysis sheet.
+        if let queued = queuedNativeSession, active, !showingHome, nativeContext?.token == queued.id {
+            queuedNativeSession = nil
+            nativeSession = queued
+        } else if videoAnalysis == nil { dismissVideoAnalysis() }
+    }
+
+    func selectAnalyzedVideo(_ id: String, action: WebVideoAction, store: OnlineVideoStore, cover: Data? = nil) {
+        guard active, !showingHome, !isLoading, nativeContext == nil,
+              let analysis = videoAnalysis, !analysis.isScanning, analysis.busyID == nil,
+              let candidate = analysis.videos.first(where: { $0.id == id }), candidate.analysisRestriction == nil else { return }
+        guard let video = detectedVideos[candidate.documentID + "/" + candidate.elementID], video.candidate.id == id else {
+            videoAnalysis?.errors[id] = "视频来源已变化，请重新分析。"
+            return
+        }
+        guard let token = handoff.begin() else { return }
+        videoAnalysis?.busyID = id
+        videoAnalysis?.action = action
+        videoAnalysis?.errors[id] = nil
         timeoutTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            self?.failPreparation(token)
+            self?.failPreparation(token, notice: "读取超时，请重试或在网页中播放。")
         }
         handoffTask = Task { [weak self] in
             guard let self else { return }
-            let fresh = await refreshCandidates()
-            guard handoff.token == token, active, !showingHome, !Task.isCancelled else { return }
-            detectedVideos = Dictionary(fresh.map { ($0.candidate.documentID + "/" + $0.candidate.elementID, $0) }, uniquingKeysWith: { _, new in new })
-            switch WebVideoSelection.select(fresh.map(\.candidate)) {
-            case .ready(let selected):
-                guard let video = fresh.first(where: { $0.candidate.id == selected.id }) else { failPreparation(token); return }
-                await prepareNativePlayback(video, token: token)
-            case .advertisement:
-                failPreparation(token, notice: "广告仍在播放，请在网页结束广告后再切换。")
-            case .waiting:
-                failPreparation(token, notice: "请等待视频准备好后再切换。")
-            case .uncertain:
-                failPreparation(token, notice: "请先在网页播放目标视频，确认正片后再切换。")
-            }
+            await prepareNativePlayback(video, token: token, savingTo: action == .save ? store : nil, cover: cover)
         }
     }
 
     private func refreshCandidates() async -> [DetectedVideo] {
-        let frames = Dictionary(detectedVideos.values.map { ($0.candidate.documentID, $0.frame) }, uniquingKeysWith: { old, _ in old })
+        var frames: [WKFrameInfo?] = detectedFrames.values.map { $0 }
+        if !frames.contains(where: { $0?.isMainFrame == true }) { frames.insert(nil, at: 0) }
         var fresh: [DetectedVideo] = []
-        for frame in frames.values {
+        for frame in frames {
             guard !Task.isCancelled else { break }
             _ = try? await webView.callAsyncJavaScript("globalThis.__nagiPlayerPhase?.refresh();", arguments: [:], in: frame, contentWorld: .page)
             guard let body = try? await webView.callAsyncJavaScript("return globalThis.__nagiVideo?.snapshot() ?? [];", arguments: [:], in: frame, contentWorld: .defaultClient),
                   let data = try? JSONSerialization.data(withJSONObject: body), data.count < 1_048_576,
                   let candidates = try? JSONDecoder().decode([WebVideoCandidate].self, from: data) else { continue }
-            fresh.append(contentsOf: candidates.prefix(64).map { DetectedVideo(candidate: $0, frame: frame) })
+            fresh.append(contentsOf: candidates.prefix(64).map { DetectedVideo(candidate: $0, frame: frame, cookieHost: frame?.securityOrigin.host ?? webView.url?.host ?? "") })
         }
-        return Array(fresh.sorted { $0.candidate.interactionAt > $1.candidate.interactionAt }.prefix(64))
+        return Array(fresh.filter { $0.candidate.canAnalyze }.sorted { $0.candidate.interactionAt > $1.candidate.interactionAt }.prefix(64))
     }
 
-    private func prepareNativePlayback(_ video: DetectedVideo, token: UUID) async {
+    private func prepareNativePlayback(_ video: DetectedVideo, token: UUID, savingTo store: OnlineVideoStore?, cover: Data?) async {
         guard handoff.token == token else { return }
         var pausedForHandoff = false
+        var resumeAfterFailedHandoff = false
         defer {
-            if pausedForHandoff && nativeContext == nil && active && !showingHome && (handoff.token == nil || handoff.token == token) {
+            if pausedForHandoff && resumeAfterFailedHandoff && nativeContext == nil && active && !showingHome && (handoff.token == nil || handoff.token == token) {
                 webView.callAsyncJavaScript("globalThis.__nagiVideo?.resume(id);", arguments: ["id": video.candidate.elementID],
                     in: video.frame, in: .defaultClient, completionHandler: nil)
             }
         }
         guard let url = video.candidate.nativeURL else { failPreparation(token); return }
         do {
+            guard let initial = try await videoState(video), initial.id == video.candidate.id, initial.canAnalyze, initial.nativeURL == url else {
+                failPreparation(token, notice: "视频来源已变化，请重新分析。")
+                return
+            }
             let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
                 webView.configuration.websiteDataStore.httpCookieStore.getAllCookies {
                     continuation.resume(returning: $0)
                 }
             }
             guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-            let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: video.candidate.applicableCookies(cookies, pageHost: video.frame.securityOrigin.host)])
+            let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: video.candidate.applicableCookies(cookies, pageHost: video.cookieHost)])
             pendingAsset = asset
             timeoutTask?.cancel()
             timeoutTask = Task { [weak self] in
@@ -471,25 +549,44 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
                 asset.cancelLoading()
                 failPreparation(token)
             }
-            let (playable, duration, protected) = try await asset.load(.isPlayable, .duration, .hasProtectedContent)
+            let (playable, duration, protected) = try await loadVideoMetadata(asset)
             guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
             guard playable, !protected, duration.seconds.isFinite, duration.seconds > 0,
                   let fresh = try await videoState(video), fresh.id == video.candidate.id,
-                  fresh.canAttemptNativePlayback, fresh.area > 0 else {
-                failPreparation(token)
+                  fresh.canAnalyze, fresh.nativeURL == url else {
+                failPreparation(token, notice: "视频不可读取或来源已变化，请重新分析。")
+                return
+            }
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
+            if let store, let pageURL = videoAnalysis?.pageURL {
+                let source = PlaybackSource(webURL: url, title: fresh.title, asset: asset, startPosition: fresh.currentTime, pageURL: pageURL)
+                let result = try store.add(pageURL: pageURL, mediaURL: url, cookieHost: video.cookieHost,
+                    title: source.title, duration: duration.seconds, position: fresh.currentTime,
+                    timepointKey: source.timepointIdentity + "|duration:\(duration.seconds.bitPattern)")
+                if let cover, result.inserted { try? store.attachCover(cover, id: result.video.id, unlocked: false) }
+                videoAnalysis?.savedIDs.insert(video.candidate.id)
+                if let index = videoAnalysis?.videos.firstIndex(where: { $0.id == video.candidate.id }) {
+                    var updated = fresh
+                    updated.duration = duration.seconds
+                    videoAnalysis?.videos[index] = updated
+                }
+                _ = handoff.finish(token)
+                timeoutTask?.cancel(); timeoutTask = nil; pendingAsset = nil
+                videoAnalysis?.busyID = nil; videoAnalysis?.action = nil
                 return
             }
             guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
             pausedForHandoff = true
+            resumeAfterFailedHandoff = !fresh.paused
             await withCheckedContinuation { continuation in
                 webView.pauseAllMediaPlayback { continuation.resume() }
             }
             guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-            guard let final = try await videoState(video), final.id == fresh.id, final.canAttemptNativePlayback else {
+            guard let final = try await videoState(video), final.id == fresh.id, final.canAnalyze, final.nativeURL == url else {
                 failPreparation(token); return
             }
             guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-            nativeContext = NativeContext(token: token, video: video, position: final.currentTime)
+            nativeContext = NativeContext(token: token, video: video, position: final.currentTime, resumeOnFailure: !fresh.paused)
             try await leaveWebFullscreen(video)
             await withCheckedContinuation { continuation in
                 webView.closeAllMediaPresentations { continuation.resume() }
@@ -511,8 +608,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             updateMediaState()
             let source = PlaybackSource(webURL: url, title: fresh.title.isEmpty ? title : fresh.title,
                                         asset: asset, startPosition: fresh.currentTime, pageURL: self.url,
-                                        cookieHost: video.frame.securityOrigin.host)
-            nativeSession = WebPlaybackSession(id: token, source: source)
+                                        cookieHost: video.cookieHost)
+            queuedNativeSession = WebPlaybackSession(id: token, source: source)
+            videoAnalysis = nil
         } catch {
             if handoff.token == token {
                 if nativeContext?.token == token {
@@ -588,12 +686,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             guard let self, active, !showingHome, nativeContext == nil else { return }
             webView.callAsyncJavaScript("return globalThis.__nagiVideo?.state(id)?.documentID === documentID ? globalThis.__nagiVideo.restore(id, time, resume, source) : false;",
                 arguments: ["id": context.video.candidate.elementID, "documentID": context.video.candidate.documentID,
-                            "time": context.position, "resume": context.failed, "source": context.video.candidate.src],
+                            "time": context.position, "resume": context.failed && context.resumeOnFailure, "source": context.video.candidate.src],
                 in: context.video.frame, in: .defaultClient, completionHandler: nil)
         }
     }
 
-    private func failPreparation(_ token: UUID, notice: String = "此视频暂不支持原生播放，可继续在网页中播放。") {
+    private func failPreparation(_ token: UUID, notice: String = "暂时无法读取此视频，请重试或在网页中播放。") {
         guard handoff.finish(token) else { return }
         resumeFullscreenWaiter()
         if nativeContext?.token == token { nativeContext = nil; updateMediaState() }
@@ -601,7 +699,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         timeoutTask = nil
         pendingAsset?.cancelLoading()
         pendingAsset = nil
-        navigationNotice = notice
+        if let id = videoAnalysis?.busyID {
+            videoAnalysis?.errors[id] = notice
+            videoAnalysis?.busyID = nil; videoAnalysis?.action = nil
+        } else { navigationNotice = notice }
     }
 
     private func cancelPreparation() {
@@ -611,12 +712,15 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         timeoutTask?.cancel()
         pendingAsset?.cancelLoading()
         pendingAsset = nil
+        videoAnalysis?.busyID = nil; videoAnalysis?.action = nil
     }
 
     private func resetVideoDetection() {
+        dismissVideoAnalysis()
         cancelPreparation()
         handoff.reset()
         detectedVideos.removeAll()
+        detectedFrames.removeAll()
         nativeSession = nil
         nativeContext = nil
         updateMediaState()

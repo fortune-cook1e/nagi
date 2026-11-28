@@ -169,7 +169,7 @@ private struct BrowserTabPage: View {
     let onNewTab: () -> Void
 
     var body: some View {
-        BrowserView(browser: browser, tabCount: tabs.session.tabs.count, onNewTab: onNewTab, onShowTabs: tabs.showOverview)
+        BrowserView(browser: browser, onlineVideos: library.online, tabCount: tabs.session.tabs.count, onNewTab: onNewTab, onShowTabs: tabs.showOverview)
             .fullScreenCover(item: Binding(get: { browser.nativeSession }, set: { browser.nativeSession = $0 }),
                              onDismiss: { browser.finishNativePlayback() }) { session in
                 PlaybackView(webSession: session, library: library, updateOnlineID: browser.updatingOnlineVideoID) { position, failed in
