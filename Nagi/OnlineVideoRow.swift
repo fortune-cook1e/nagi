@@ -44,6 +44,8 @@ struct SwipeOnlineVideoRow: View {
             Button { confirmingDelete = true } label: { Label("删除", systemImage: "trash") }.tint(.red)
             Button(action: move) { Label(video.isPrivate ? "移出私密" : "设为私密", systemImage: video.isPrivate ? "lock.open" : "lock") }
                 .tint(NagiStyle.accent)
+            Button { library.sourceRequestID = video.id } label: { Label("源网页", systemImage: "safari") }
+                .tint(NagiStyle.accent)
         }
         .alert("移入回收站？", isPresented: $confirmingDelete) {
             Button("取消", role: .cancel) { }
