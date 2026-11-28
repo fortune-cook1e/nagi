@@ -7,6 +7,7 @@ final class LibraryModel {
     private let store: VideoFileStore
     let vault = PrivateVault()
     let history = PlaybackHistory()
+    let timepoints = VideoTimepointStore()
     private var activeImports = 0
     private var trashGeneration = 0
     var trashedVideos: [TrashedVideo] = []
@@ -141,6 +142,7 @@ final class LibraryModel {
         defer { trashBusy = false }
         do {
             try await store.permanentlyDelete(item)
+            cleanupTimepoints([item.video.timepointKey])
             history.remove(item.video)
             trashedVideos.removeAll { $0.id == item.id }
             storageRevision += 1
@@ -171,8 +173,14 @@ final class LibraryModel {
     }
 
     private func applyTrashCleanup(_ result: TrashCleanupResult) {
+        cleanupTimepoints(result.removedTimepointKeys)
         history.removeTrashRecords(result.removedIDs)
         if !result.removedIDs.isEmpty { storageRevision += 1 }
+    }
+
+    private func cleanupTimepoints(_ keys: [String]) {
+        do { try timepoints.removeSources(keys) }
+        catch { errorMessage = "视频已删除，但部分时间点缓存未能清理。" }
     }
 
     func importVideos(_ urls: [URL]) async {

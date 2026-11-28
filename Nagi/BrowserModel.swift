@@ -509,7 +509,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             pendingAsset = nil
             updateMediaState()
             let source = PlaybackSource(webURL: url, title: fresh.title.isEmpty ? title : fresh.title,
-                                        asset: asset, startPosition: fresh.currentTime)
+                                        asset: asset, startPosition: fresh.currentTime, pageURL: self.url)
             nativeSession = WebPlaybackSession(id: token, source: source)
         } catch {
             if handoff.token == token {

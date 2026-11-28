@@ -6,13 +6,18 @@ enum VideoDisplayMode: String, CaseIterable, Identifiable {
     case fit = "适应", fill = "填充", stretch = "拉伸", wide = "16:9", classic = "4:3"
     var id: String { rawValue }
 }
-private enum PlayerMenu: String, Identifiable { case speed, display, playlist; var id: String { rawValue } }
+private enum PlayerMenu: String, Identifiable { case settings, speed, display, playlist, timepoints; var id: String { rawValue } }
 
 struct PlaybackView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var playback: PlaybackModel
+    @State private var timepointCapture: TimepointThumbnailCapture
+    @State private var timepointGroup: [UUID]?
+    @State private var deletingTimepoint: VideoTimepoint?
+    @State private var timepointNotice: String?
+    @State private var timepointNoticeRevision = UUID()
     @State private var scrubPreview: ScrubPreviewModel
     let library: LibraryModel
     var onShake: () -> Void
@@ -35,14 +40,17 @@ struct PlaybackView: View {
 
     init(video: VideoFile, library: LibraryModel, onShake: @escaping () -> Void) {
         self.library = library
-        _scrubPreview = State(initialValue: ScrubPreviewModel(videoURL: video.url))
-        _playback = State(initialValue: PlaybackModel(video: video, history: library.history))
+        let source = PlaybackSource(video: video)
+        _scrubPreview = State(initialValue: ScrubPreviewModel(asset: source.asset))
+        _timepointCapture = State(initialValue: TimepointThumbnailCapture(asset: source.asset, store: library.timepoints))
+        _playback = State(initialValue: PlaybackModel(source: source, history: library.history))
         self.onShake = onShake
     }
 
     init(webSession: WebPlaybackSession, library: LibraryModel, onFinish: @escaping (Double, Bool) -> Void) {
         self.library = library
         _scrubPreview = State(initialValue: ScrubPreviewModel(asset: webSession.source.asset))
+        _timepointCapture = State(initialValue: TimepointThumbnailCapture(asset: webSession.source.asset, store: library.timepoints))
         _playback = State(initialValue: PlaybackModel(source: webSession.source, history: library.history))
         onShake = {}
         onWebFinish = onFinish
@@ -54,13 +62,53 @@ struct PlaybackView: View {
         playback.source.localVideo.map { library.playlist(for: $0) } ?? []
     }
 
+    private var timepointKey: String {
+        playback.source.timepointIdentity + (isWebPlayback ? "|duration:\(playback.duration.bitPattern)" : "")
+    }
+    private var canAccessTimepoints: Bool {
+        scenePhase == .active && (!playback.source.isPrivate || library.vault.isUnlocked)
+    }
+    private var timepoints: [VideoTimepoint] {
+        guard playback.isReady else { return [] }
+        return library.timepoints.points(key: timepointKey, allowed: canAccessTimepoints)
+    }
+    private var showingList: Bool { menu == .playlist || menu == .timepoints }
+    private func sidePanelWidth(for size: CGSize) -> CGFloat { min(360, size.width * 0.42) }
+
+    @ViewBuilder
+    private func panelContent(_ selected: PlayerMenu) -> some View {
+        switch selected {
+        case .playlist: playlistPanel()
+        case .timepoints: timepointPanel()
+        case .settings, .speed, .display: playerPanel(selected)
+        }
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let safeArea = controlInsets(geometry.safeAreaInsets)
             let fullCanvas = landscape || dismissal.awaitingPortrait
             let playerHeight = fullCanvas ? geometry.size.height : geometry.size.width * 9 / 16
+            let dockedPanel = landscape && geometry.size.width > geometry.size.height && menu != nil
+            let playerWidth = geometry.size.width - (dockedPanel ? sidePanelWidth(for: geometry.size) : 0)
+            let playerInsets = EdgeInsets(top: safeArea.top, leading: safeArea.leading,
+                                          bottom: safeArea.bottom, trailing: dockedPanel ? 0 : safeArea.trailing)
             ZStack {
-                playerCanvas(size: CGSize(width: geometry.size.width, height: playerHeight), safeArea: safeArea)
+                HStack(spacing: 0) {
+                    playerCanvas(size: CGSize(width: playerWidth, height: playerHeight), safeArea: playerInsets,
+                                 fittingVideo: dockedPanel)
+                        .overlay {
+                            if dockedPanel {
+                                Color.clear.contentShape(Rectangle()).onTapGesture { menu = nil }
+                            }
+                        }
+                    if dockedPanel, let menu {
+                        panelShell(size: geometry.size, safeArea: safeArea) {
+                            panelContent(menu)
+                        }
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                    }
+                }
                 if !fullCanvas {
                     VStack(spacing: 0) {
                         normalHeader.padding(.top, safeArea.top)
@@ -71,6 +119,7 @@ struct PlaybackView: View {
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .background(fullCanvas ? Color.black : NagiStyle.background)
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0), value: dockedPanel)
             .onAppear { viewportChanged(to: geometry.size) }
             .onChange(of: geometry.size) { _, size in viewportChanged(to: size) }
         }
@@ -114,6 +163,10 @@ struct PlaybackView: View {
                 skipFeedback.clear()
             } catch { }
         }
+        .task(id: timepointNoticeRevision) {
+            guard timepointNotice != nil else { return }
+            do { try await Task.sleep(for: .seconds(2)); timepointNotice = nil } catch { }
+        }
         .task(id: playback.resumeNotice) {
             guard playback.resumeNotice else { return }
             do { try await Task.sleep(for: .seconds(4)); playback.resumeNotice = false } catch { }
@@ -135,6 +188,10 @@ struct PlaybackView: View {
         .onChange(of: scenePhase) { _, phase in
             playback.isAppActive = phase == .active
             if phase != .active {
+                timepointCapture.clear()
+                deletingTimepoint = nil
+                timepointGroup = nil
+                timepointNotice = nil
                 scrubPreview.clear()
                 skipFeedback.clear()
                 playback.pause(); controlsState.show(); menu = nil
@@ -147,29 +204,45 @@ struct PlaybackView: View {
         .onChange(of: menu) { _, _ in showControls() }
         .overlay {
             GeometryReader { geometry in
+                let dockedPanel = landscape && geometry.size.width > geometry.size.height && menu != nil
                 ZStack(alignment: .bottom) {
-                    if let menu {
-                        Color.black.opacity(0.45)
+                    if let menu, !dockedPanel {
+                        Color.black.opacity(0.2)
                             .ignoresSafeArea()
                             .onTapGesture { self.menu = nil }
                             .transition(.opacity)
                             .zIndex(0)
-                        if menu == .playlist {
-                            playlistPanel(maxHeight: geometry.size.height * 0.7)
-                                .transition(reduceMotion ? .opacity : .move(edge: .bottom))
-                                .zIndex(1)
-                        } else {
-                            playerPanel(menu)
-                                .zIndex(1)
+                        panelShell(size: geometry.size, safeArea: controlInsets(geometry.safeAreaInsets)) {
+                            panelContent(menu)
                         }
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom))
+                        .zIndex(1)
                     }
                 }
                 .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.32, bounce: 0.08),
-                           value: menu == .playlist)
-                .allowsHitTesting(menu != nil)
+                           value: menu)
+                .allowsHitTesting(menu != nil && !dockedPanel)
             }
         }
+        .overlay(alignment: .top) {
+            if let timepointNotice {
+                Text(timepointNotice).font(.footnote).padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(NagiStyle.surface, in: Capsule())
+                    .padding(.top, landscape ? 70 : 110).allowsHitTesting(false)
+            }
+        }
+        .alert("删除这个时间点？", isPresented: Binding(get: { deletingTimepoint != nil }, set: {
+            if !$0 { deletingTimepoint = nil }
+        }), presenting: deletingTimepoint) { point in
+            Button("取消", role: .cancel) { deletingTimepoint = nil }
+            Button("删除", role: .destructive) {
+                deletingTimepoint = nil
+                do { try library.timepoints.remove(pointID: point.id, key: timepointKey, allowed: canAccessTimepoints) }
+                catch { notifyTimepoint("无法删除时间点，请重试。") }
+            }
+        } message: { point in Text(NagiStyle.timestamp(point.time)) }
         .onDisappear {
+            timepointCapture.clear()
             scrubPreview.clear()
             playback.stop()
             onWebFinish?(playback.position, playback.errorMessage != nil)
@@ -184,10 +257,10 @@ struct PlaybackView: View {
         }
     }
 
-    private func playerCanvas(size: CGSize, safeArea: EdgeInsets) -> some View {
+    private func playerCanvas(size: CGSize, safeArea: EdgeInsets, fittingVideo: Bool = false) -> some View {
         ZStack {
             Color.black
-            PlayerSurface(player: playback.player, mode: displayMode, onHoldChanged: { holding in
+            PlayerSurface(player: playback.player, mode: fittingVideo ? .fit : displayMode, onHoldChanged: { holding in
                 if holding {
                     skipFeedback.clear()
                     playback.beginFastPlayback()
@@ -258,28 +331,29 @@ struct PlaybackView: View {
                     .accessibilityLabel("私密视频")
             }
             Spacer()
+            playerSettings
         }
         .padding(.horizontal, 12).padding(.vertical, 4)
     }
 
     private var videoDetails: some View {
-        HStack(alignment: .top, spacing: 16) {
+        HStack(alignment: .top, spacing: 12) {
             Text(playback.source.title)
                 .font(.title3.weight(.medium)).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !isWebPlayback {
-                Button { menu = .playlist } label: {
-                    Label("播放列表", systemImage: "list.bullet")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(NagiStyle.surface, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-            }
+            timepointListButton
+            if !isWebPlayback { iconButton("list.bullet", label: "播放列表") { menu = .playlist } }
         }
         .padding(24)
+    }
+
+    private var playerSettings: some View {
+        iconButton("ellipsis", label: "播放设置") { menu = .settings }
+    }
+
+    private var timepointListButton: some View {
+        iconButton("bookmark.square", label: "查看时间点") { timepointGroup = nil; menu = .timepoints }
+            .disabled(!playback.isReady || !canAccessTimepoints)
     }
 
     private func chrome(safeArea: EdgeInsets) -> some View {
@@ -289,6 +363,9 @@ struct PlaybackView: View {
                     iconButton("chevron.left", label: returnLabel, action: close)
                     Text(playback.source.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 8)
+                    timepointListButton
+                    if !isWebPlayback { iconButton("list.bullet", label: "播放列表") { menu = .playlist } }
+                    playerSettings
                 }
                 .padding(.leading, max(16, safeArea.leading))
                 .padding(.trailing, max(16, safeArea.trailing))
@@ -318,7 +395,12 @@ struct PlaybackView: View {
                             scrubPreview.request(at: playback.position, duration: playback.duration)
                         }
                     },
-                    onSeek: { target in finishScrubbing(at: target) }
+                    onSeek: { target in finishScrubbing(at: target) },
+                    timepoints: timepoints,
+                    onSelectTimepoints: { points in
+                        if points.count == 1, let point = points.first { selectTimepoint(point) }
+                        else { timepointGroup = points.map(\.id); menu = .timepoints }
+                    }
                 )
                 .frame(height: 28)
                 .overlay {
@@ -337,7 +419,9 @@ struct PlaybackView: View {
                 }
                 .accessibilityLabel("播放进度")
                 HStack {
-                    Text(NagiStyle.timestamp(playback.position)); Spacer(); Text(NagiStyle.timestamp(playback.duration))
+                    Text(NagiStyle.timestamp(playback.position))
+                    Spacer()
+                    Text(NagiStyle.timestamp(playback.duration))
                 }.font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
                 HStack(spacing: 0) {
                     HStack(spacing: 4) {
@@ -348,19 +432,19 @@ struct PlaybackView: View {
                         iconButton("goforward.10", label: "快进 10 秒") { skip(by: 10) }
                     }
                     .disabled(!playback.isReady || playback.errorMessage != nil)
-                    Spacer(minLength: 0)
-                    if landscape && !isWebPlayback {
-                        iconButton("list.bullet", label: "播放列表") { menu = .playlist }
-                    }
-                    Button(String(format: "%g×", playback.speed)) { menu = .speed }
-                        .padding(12).accessibilityLabel("播放倍速")
-                    Button(displayMode.rawValue == "适应" ? "画面" : displayMode.rawValue) { menu = .display }.padding(12)
-                    iconButton(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: landscape ? "退出全屏" : "全屏播放") {
-                        if isWebPlayback && landscape { close() }
-                        else {
-                            landscape.toggle()
-                            ScreenOrientation.set(landscape: landscape)
-                            showControls()
+                    Spacer(minLength: 24)
+                    HStack(spacing: 4) {
+                        let saved = timepoints.contains { $0.time.rounded(.down) == playback.position.rounded(.down) }
+                        iconButton(saved ? "bookmark.fill" : "bookmark", label: saved ? "当前时间点已收藏" : "收藏当前时间点", action: saveTimepoint)
+                            .foregroundStyle(saved ? NagiStyle.accent : .white)
+                            .disabled(!playback.isReady || !canAccessTimepoints || playback.errorMessage != nil || playback.isScrubbing)
+                        iconButton(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: landscape ? "退出全屏" : "全屏播放") {
+                            if isWebPlayback && landscape { close() }
+                            else {
+                                landscape.toggle()
+                                ScreenOrientation.set(landscape: landscape)
+                                showControls()
+                            }
                         }
                     }
                 }.font(.subheadline)
@@ -397,7 +481,25 @@ struct PlaybackView: View {
         .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
     }
 
-    private func playlistPanel(maxHeight: CGFloat) -> some View {
+    private func panelShell<Content: View>(size: CGSize, safeArea: EdgeInsets, @ViewBuilder content: () -> Content) -> some View {
+        let sideDrawer = size.width > size.height
+        let width = sideDrawer ? sidePanelWidth(for: size) : max(0, size.width - 24)
+        // Leave the centered portrait video visible, including on shorter screens.
+        let belowVideo = max(0, (size.height - size.width * 9 / 16) / 2 - 16)
+        let height = sideDrawer ? size.height : min(min(300, size.height / 3), belowVideo)
+        let shape = RoundedRectangle(cornerRadius: sideDrawer ? 0 : 20)
+        return content()
+            .padding(.top, sideDrawer ? safeArea.top : 0)
+            .padding(.bottom, max(sideDrawer ? 8 : 12, safeArea.bottom))
+            .frame(maxWidth: .infinity, maxHeight: sideDrawer ? .infinity : nil, alignment: .top)
+            .frame(width: width, height: sideDrawer || showingList ? height : nil, alignment: .top)
+            .background(NagiStyle.surface, in: shape)
+            .clipShape(shape)
+            .padding(.horizontal, sideDrawer ? 0 : 12)
+            .padding(.bottom, sideDrawer ? 0 : 8)
+    }
+
+    private func playlistPanel() -> some View {
         let videos = playlistVideos
         return VStack(spacing: 0) {
             HStack {
@@ -418,6 +520,7 @@ struct PlaybackView: View {
             if videos.isEmpty {
                 Text("当前目录没有可播放的视频")
                     .foregroundStyle(NagiStyle.secondary).padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -450,11 +553,7 @@ struct PlaybackView: View {
                 }
             }
         }
-        .padding(.bottom, max(12, ScreenOrientation.scene?.windows.first(where: \.isKeyWindow)?.safeAreaInsets.bottom ?? 0))
-        .frame(maxWidth: 640)
-        .frame(maxHeight: maxHeight)
-        .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 20))
-        .padding(.horizontal, 12).padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private func selectVideo(_ video: VideoFile) {
@@ -463,24 +562,113 @@ struct PlaybackView: View {
         menu = nil
         guard selected.id != playback.source.url else { return }
         scrubPreview.clear()
+        timepointCapture.clear()
+        timepointGroup = nil
+        deletingTimepoint = nil
         skipFeedback.clear()
         playback.stop()
-        scrubPreview = ScrubPreviewModel(videoURL: selected.url)
+        let source = PlaybackSource(video: selected)
+        scrubPreview = ScrubPreviewModel(asset: source.asset)
+        timepointCapture = TimepointThumbnailCapture(asset: source.asset, store: library.timepoints)
         dragStart = nil; dragAxis = nil; feedback = nil
         suppressTapUntil = .distantPast
-        playback = PlaybackModel(video: selected, history: library.history)
+        playback = PlaybackModel(source: source, history: library.history)
         library.currentVideo = selected
         showControls()
+    }
+
+    private func timepointPanel() -> some View {
+        let points = timepoints.filter { timepointGroup == nil || timepointGroup?.contains($0.id) == true }
+        return VStack(spacing: 8) {
+            HStack {
+                Text(timepointGroup == nil ? "时间点" : "选择时间点").font(.headline)
+                Spacer()
+                iconButton("xmark", label: "关闭时间点") { menu = nil }
+            }.padding(.horizontal, 16).padding(.top, 8)
+            if points.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "bookmark").font(.title2)
+                    Text("暂无时间点").font(.subheadline)
+                }
+                .foregroundStyle(NagiStyle.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(points) { point in
+                    Button { selectTimepoint(point) } label: {
+                        HStack(spacing: 14) {
+                            TimepointThumbnail(url: library.timepoints.thumbnailURL(point: point, key: timepointKey, allowed: canAccessTimepoints))
+                            Text(NagiStyle.timestamp(point.time)).font(.body.monospacedDigit())
+                                .foregroundStyle(point.time.rounded(.down) == playback.position.rounded(.down) ? NagiStyle.accent : .white)
+                            Spacer()
+                        }.padding(.vertical, 6).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("跳转到 \(NagiStyle.timestamp(point.time))")
+                    .listRowBackground(NagiStyle.surface)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button { deletingTimepoint = point } label: { Label("删除", systemImage: "trash") }.tint(.red)
+                    }
+                }
+                .listStyle(.plain).scrollContentBackground(.hidden)
+                .frame(maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func saveTimepoint() {
+        guard playback.isReady, canAccessTimepoints, playback.errorMessage == nil else { return }
+        do {
+            let result = try library.timepoints.add(key: timepointKey, time: playback.position, allowed: canAccessTimepoints)
+            notifyTimepoint(result.inserted ? "已收藏 \(NagiStyle.timestamp(result.point.time))" : "这个时间点已收藏")
+            if result.inserted {
+                let privateSource = playback.source.isPrivate
+                let generation = library.vault.generation
+                timepointCapture.enqueue(point: result.point, key: timepointKey) { [weak vault = library.vault] in
+                    !privateSource || (vault?.isUnlocked == true && vault?.generation == generation)
+                }
+            }
+            controlsState.restartAutoHide()
+        } catch { notifyTimepoint("无法保存时间点，请检查存储空间。") }
+    }
+
+    private func selectTimepoint(_ point: VideoTimepoint) {
+        guard canAccessTimepoints, timepoints.contains(where: { $0.id == point.id }) else { return }
+        scrubPreview.clear()
+        let resume = playback.isPlaying || playback.player.rate > 0
+        playback.seek(to: point.time, resumeAfterSeek: resume)
+        menu = nil
+        showControls()
+    }
+
+    private func notifyTimepoint(_ text: String) {
+        timepointNotice = text
+        timepointNoticeRevision = UUID()
     }
 
     private func playerPanel(_ selected: PlayerMenu) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text(selected == .speed ? "播放速度" : "画面显示").font(.headline)
+                if selected != .settings {
+                    iconButton("chevron.left", label: "返回播放设置") { menu = .settings }
+                }
+                Text(selected == .settings ? "播放设置" : selected == .speed ? "播放速度" : "画面显示").font(.headline)
                 Spacer()
                 iconButton("xmark", label: "关闭选项") { menu = nil }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+            if selected == .settings {
+                VStack(spacing: 0) {
+                    Button { menu = .speed } label: {
+                        HStack { Text("倍速"); Spacer(); Text(String(format: "%g×", playback.speed)) }
+                            .padding(.vertical, 16).contentShape(Rectangle())
+                    }
+                    Divider()
+                    Button { menu = .display } label: {
+                        HStack { Text("画面"); Spacer(); Text(displayMode.rawValue) }
+                            .padding(.vertical, 16).contentShape(Rectangle())
+                    }
+                }.buttonStyle(.plain).foregroundStyle(.white)
+            } else { LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
                 if selected == .speed {
                     ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { speed in
                         option(String(format: "%g×", speed), selected: playback.speed == speed) {
@@ -492,13 +680,9 @@ struct PlaybackView: View {
                         option(mode.rawValue, selected: displayMode == mode) { displayMode = mode; menu = nil }
                     }
                 }
-            }
+            } }
         }
-        .padding(.horizontal, 24).padding(.top, 12)
-        .padding(.bottom, max(20, ScreenOrientation.scene?.windows.first(where: \.isKeyWindow)?.safeAreaInsets.bottom ?? 0))
-        .frame(maxWidth: 640)
-        .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 20))
-        .padding(.horizontal, 12).padding(.bottom, 8)
+        .padding(.horizontal, 16).padding(.top, 8)
     }
 
     private func option(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {

@@ -7,6 +7,8 @@ struct CompactPlaybackSlider: UIViewRepresentable {
     let enabled: Bool
     let onEditingChanged: (Bool) -> Void
     let onSeek: (Double) -> Void
+    var timepoints: [VideoTimepoint] = []
+    var onSelectTimepoints: ([VideoTimepoint]) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -26,13 +28,19 @@ struct CompactPlaybackSlider: UIViewRepresentable {
         slider.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .valueChanged)
         slider.addTarget(context.coordinator, action: #selector(Coordinator.end(_:)), for: .editingDidEnd)
         slider.accessibilityLabel = "播放进度"
+        slider.onSelectTimepoints = { [weak coordinator = context.coordinator] points in
+            coordinator?.parent.onSelectTimepoints(points)
+        }
         return slider
     }
 
     func updateUIView(_ slider: ProgressSlider, context: Context) {
         context.coordinator.parent = self
         slider.maximumValue = Float(upperBound)
+        slider.markerDuration = upperBound
         slider.isEnabled = enabled
+        slider.timepoints = timepoints
+        slider.setNeedsLayout()
         if !slider.isInteracting { slider.setValue(Float(min(max(value, 0), upperBound)), animated: false) }
         slider.accessibilityValue = NagiStyle.timestamp(value)
     }
@@ -60,6 +68,46 @@ struct CompactPlaybackSlider: UIViewRepresentable {
 
 final class ProgressSlider: UISlider {
     private(set) var isInteracting = false
+    var timepoints: [VideoTimepoint] = []
+    var markerDuration: Double?
+    var onSelectTimepoints: (([VideoTimepoint]) -> Void)?
+    private let markerLayer = CAShapeLayer()
+    private var touchOrigin = CGPoint.zero
+    private var pendingTimepoints: [VideoTimepoint]?
+    private var editingStarted = false
+
+    private var markerGroups: [[VideoTimepoint]] {
+        VideoTimepointMarkers.groups(timepoints, duration: markerDuration ?? Double(maximumValue), width: Double(railEnd - railStart))
+    }
+    private var railStart: CGFloat { thumbRect(forBounds: bounds, trackRect: trackRect(forBounds: bounds), value: minimumValue).midX }
+    private var railEnd: CGFloat { thumbRect(forBounds: bounds, trackRect: trackRect(forBounds: bounds), value: maximumValue).midX }
+    private func markerX(_ points: [VideoTimepoint]) -> CGFloat {
+        let average = points.reduce(0) { $0 + $1.time } / Double(max(points.count, 1))
+        return railStart + CGFloat(average / max(markerDuration ?? Double(maximumValue), 1)) * (railEnd - railStart)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if markerLayer.superlayer == nil { layer.addSublayer(markerLayer) }
+        let path = UIBezierPath()
+        let y = trackRect(forBounds: bounds).midY
+        for group in markerGroups {
+            let x = markerX(group)
+            path.append(UIBezierPath(ovalIn: CGRect(x: x - 2.5, y: y - 2.5, width: 5, height: 5)))
+        }
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        markerLayer.frame = bounds
+        markerLayer.path = path.cgPath
+        markerLayer.fillColor = UIColor.white.withAlphaComponent(0.9).cgColor
+        markerLayer.strokeColor = UIColor.black.withAlphaComponent(0.35).cgColor
+        markerLayer.lineWidth = 1
+        CATransaction.commit()
+        accessibilityCustomActions = timepoints.isEmpty ? nil : [UIAccessibilityCustomAction(name: "查看时间点") { [weak self] _ in
+            guard let self else { return false }
+            onSelectTimepoints?(timepoints)
+            return true
+        }]
+    }
 
     // Own the touch sequence so tapping anywhere on the rail behaves like dragging the thumb.
     // UISlider's inherited touch routing can decline taps that begin outside its thumb.
@@ -84,6 +132,11 @@ final class ProgressSlider: UISlider {
         guard isEnabled else { return false }
         isInteracting = true
         isHighlighted = true
+        touchOrigin = touch.location(in: self)
+        pendingTimepoints = markerGroups.min { abs(markerX($0) - touchOrigin.x) < abs(markerX($1) - touchOrigin.x) }
+        if let points = pendingTimepoints, abs(markerX(points) - touchOrigin.x) > 12 { pendingTimepoints = nil }
+        editingStarted = pendingTimepoints == nil
+        if !editingStarted { return true }
         sendActions(for: .editingDidBegin)
         updateProgress(at: touch.location(in: self))
         return true
@@ -91,21 +144,46 @@ final class ProgressSlider: UISlider {
 
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         guard isInteracting else { return false }
-        updateProgress(at: touch.location(in: self))
+        let point = touch.location(in: self)
+        if !editingStarted {
+            guard hypot(point.x - touchOrigin.x, point.y - touchOrigin.y) > 5 else { return true }
+            pendingTimepoints = nil
+            editingStarted = true
+            sendActions(for: .editingDidBegin)
+        }
+        updateProgress(at: point)
         return true
     }
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
         guard isInteracting else { return }
+        if !editingStarted, let touch {
+            let point = touch.location(in: self)
+            if hypot(point.x - touchOrigin.x, point.y - touchOrigin.y) > 5 {
+                pendingTimepoints = nil
+                editingStarted = true
+                sendActions(for: .editingDidBegin)
+            }
+        }
+        if let points = pendingTimepoints, !editingStarted {
+            pendingTimepoints = nil
+            isInteracting = false
+            isHighlighted = false
+            onSelectTimepoints?(points)
+            return
+        }
         if let touch { updateProgress(at: touch.location(in: self)) }
         sendActions(for: .editingDidEnd)
         isInteracting = false
         isHighlighted = false
+        editingStarted = false
     }
 
     override func cancelTracking(with event: UIEvent?) {
         guard isInteracting else { return }
-        sendActions(for: .editingDidEnd)
+        if editingStarted { sendActions(for: .editingDidEnd) }
+        pendingTimepoints = nil
+        editingStarted = false
         isInteracting = false
         isHighlighted = false
     }

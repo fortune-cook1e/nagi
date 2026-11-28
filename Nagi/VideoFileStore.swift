@@ -5,6 +5,10 @@ struct VideoFile: Identifiable, Equatable, Sendable {
     let size: Int64
     let modifiedAt: Date
     var isPrivate = false
+    var timepointID: String? = nil
+    var timepointKey: String {
+        "local|\(timepointID ?? url.standardizedFileURL.path)|\(size)|\(modifiedAt.timeIntervalSinceReferenceDate.bitPattern)"
+    }
     var historyKey: String { (isPrivate ? "private/" : "public/") + url.lastPathComponent }
     var id: URL { url }
     var title: String { url.deletingPathExtension().lastPathComponent }
@@ -30,6 +34,7 @@ struct TrashedVideo: Identifiable, Equatable, Sendable {
 
 struct TrashCleanupResult: Sendable {
     var removedIDs: [UUID] = []
+    var removedTimepointKeys: [String] = []
     var failedCount = 0
 }
 
@@ -172,7 +177,11 @@ actor VideoFileStore {
     private func purge(_ items: [TrashedVideo]) -> TrashCleanupResult {
         var result = TrashCleanupResult()
         for item in items {
-            do { try purge(item); result.removedIDs.append(item.id) }
+            do {
+                try purge(item)
+                result.removedIDs.append(item.id)
+                result.removedTimepointKeys.append(item.video.timepointKey)
+            }
             catch { result.failedCount += 1 }
         }
         return result
@@ -347,10 +356,18 @@ actor VideoFileStore {
         guard values.isRegularFile == true, values.isSymbolicLink != true else {
             throw ImportError.unsupportedFile
         }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let identity: String?
+        if let device = attributes[.systemNumber] as? NSNumber,
+           let inode = attributes[.systemFileNumber] as? NSNumber,
+           let created = attributes[.creationDate] as? Date {
+            identity = "\(device.stringValue):\(inode.stringValue):\(created.timeIntervalSinceReferenceDate.bitPattern)"
+        } else { identity = nil }
         return VideoFile(
             url: url.standardizedFileURL,
             size: Int64(values.fileSize ?? 0),
-            modifiedAt: values.contentModificationDate ?? .distantPast
+            modifiedAt: values.contentModificationDate ?? .distantPast,
+            timepointID: identity
         )
     }
 

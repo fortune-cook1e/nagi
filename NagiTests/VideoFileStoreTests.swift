@@ -13,6 +13,78 @@ import WebKit
 
 @MainActor
 final class VideoFileStoreTests: XCTestCase {
+    func testVideoTimepointsPersistSortAndDeduplicateWithinTheSameSecond() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VideoTimepointStore(root: root)
+        let first = try store.add(key: "video", time: 20.2, allowed: true)
+        XCTAssertTrue(first.inserted)
+        XCTAssertFalse(try store.add(key: "video", time: 20.9, allowed: true).inserted)
+        _ = try store.add(key: "video", time: 10, allowed: true)
+        XCTAssertEqual(VideoTimepointStore(root: root).points(key: "video", allowed: true).map(\.time), [10, 20.2])
+        XCTAssertTrue(store.points(key: "video", allowed: false).isEmpty)
+        XCTAssertThrowsError(try store.add(key: "video", time: 30, allowed: false))
+    }
+
+    func testTimepointDeletionRemovesThumbnailAndLateCaptureCannotRecreateIt() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VideoTimepointStore(root: root)
+        let point = try store.add(key: "video", time: 12, allowed: true).point
+        try store.attachThumbnail(Data([1, 2, 3]), pointID: point.id, key: "video")
+        let image = try XCTUnwrap(store.thumbnailURL(point: store.points(key: "video", allowed: true)[0], key: "video", allowed: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+        try store.remove(pointID: point.id, key: "video", allowed: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
+        try store.attachThumbnail(Data([4]), pointID: point.id, key: "video")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
+    }
+
+    func testUnreadableTimepointMetadataIsNotOverwrittenByAddingAnotherPoint() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VideoTimepointStore(root: root)
+        _ = try store.add(key: "video", time: 12, allowed: true)
+        let folder = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).first)
+        let file = folder.appendingPathComponent("points.json")
+        let invalid = Data("invalid metadata".utf8)
+        try invalid.write(to: file)
+        let reopened = VideoTimepointStore(root: root)
+        XCTAssertThrowsError(try reopened.add(key: "video", time: 20, allowed: true))
+        XCTAssertEqual(try Data(contentsOf: file), invalid)
+    }
+
+    func testTimepointsFollowManagedMovesAndCleanupReportsTheirStableKeys() async throws {
+        try await withStore { directory, incoming, files in
+            try Data("video".utf8).write(to: directory.appendingPathComponent("clip.mp4"))
+            let scanned = try await files.scan()
+            let video = try XCTUnwrap(scanned.first)
+            let points = VideoTimepointStore(root: incoming.appendingPathComponent("Timepoints"))
+            _ = try points.add(key: video.timepointKey, time: 12, allowed: true)
+            let hidden = try await files.move(video, toPrivate: true)
+            XCTAssertEqual(hidden.timepointKey, video.timepointKey)
+            await files.setPrivateAccess(true)
+            let trashed = try await files.delete(hidden)
+            XCTAssertEqual(trashed.video.timepointKey, video.timepointKey)
+            await files.setTrashAccess(true, generation: 1)
+            let restored = try await files.restore(trashed)
+            XCTAssertEqual(restored.timepointKey, video.timepointKey)
+            XCTAssertEqual(points.points(key: restored.timepointKey, allowed: true).count, 1)
+            _ = try await files.delete(restored)
+            let result = try await files.emptyTrash()
+            XCTAssertEqual(result.removedTimepointKeys, [video.timepointKey])
+            try points.removeSources(result.removedTimepointKeys)
+            XCTAssertTrue(points.points(key: video.timepointKey, allowed: true).isEmpty)
+        }
+    }
+
+    func testTimepointClustersKeepNearbyMarksSelectableAndIgnoreInvalidDuration() {
+        let points = [VideoTimepoint(time: 10), VideoTimepoint(time: 11), VideoTimepoint(time: 90)]
+        let groups = VideoTimepointMarkers.groups(points, duration: 100, width: 300)
+        XCTAssertEqual(groups.map(\.count), [2, 1])
+        XCTAssertTrue(VideoTimepointMarkers.groups(points, duration: 0, width: 300).isEmpty)
+    }
+
     func testDownloadMetricsUseRecentBytesForSpeedAndKnownTotalForPercentage() {
         var transfer = BrowserDownloadTransfer()
         transfer.update(receivedBytes: 0, totalBytes: 1_000, at: 0)
@@ -1843,6 +1915,34 @@ final class VideoFileStoreTests: XCTestCase {
     #endif
 
     #if canImport(UIKit)
+    func testTimepointTapSelectsMarkerButDraggingFromItStillScrubs() {
+        let slider = ProgressSlider(frame: CGRect(x: 0, y: 0, width: 300, height: 28))
+        slider.maximumValue = 100
+        let point = VideoTimepoint(time: 50)
+        slider.timepoints = [point]
+        var selections: [[VideoTimepoint]] = []
+        slider.onSelectTimepoints = { selections.append($0) }
+        let events = SliderEditingEvents()
+        slider.addTarget(events, action: #selector(SliderEditingEvents.begin), for: .editingDidBegin)
+        slider.addTarget(events, action: #selector(SliderEditingEvents.changed), for: .valueChanged)
+        slider.addTarget(events, action: #selector(SliderEditingEvents.end), for: .editingDidEnd)
+        let touch = SliderTouch()
+        touch.position = CGPoint(x: 150, y: 14)
+        XCTAssertTrue(slider.beginTracking(touch, with: nil))
+        slider.endTracking(touch, with: nil)
+        XCTAssertEqual(selections, [[point]])
+        XCTAssertTrue(events.values.isEmpty)
+
+        XCTAssertTrue(slider.beginTracking(touch, with: nil))
+        touch.position.x = 220
+        XCTAssertTrue(slider.continueTracking(touch, with: nil))
+        slider.endTracking(touch, with: nil)
+        XCTAssertEqual(selections.count, 1)
+        XCTAssertEqual(events.values.first, "begin")
+        XCTAssertEqual(events.values.last, "end")
+        XCTAssertGreaterThan(slider.value, 60)
+    }
+
     func testTrackTouchCommitsItsOwnValueEvenWithAnUnchangedBinding() {
         var committed: Double?
         let control = CompactPlaybackSlider(value: .constant(10), upperBound: 100, enabled: true,
