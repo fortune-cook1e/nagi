@@ -7,6 +7,7 @@ import JavaScriptCore
 #if canImport(UIKit)
 import UIKit
 import SwiftUI
+import WebKit
 #endif
 @testable import Nagi
 
@@ -914,6 +915,132 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertFalse(BrowserNavigationPolicy.allowsNewWindow(URL(string: "file:///tmp/a")!, isLinkActivated: true, isDownload: false))
     }
 
+    func testBookmarkDatesStayAtFirstSaveAndLegacyDatesRemainUnknown() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("library.json")
+        var clock = Date(timeIntervalSince1970: 100)
+        let store = BrowserStore(fileURL: file, now: { clock })
+        let page = URL(string: "https://example.com/new")!
+        try store.saveBookmark(url: page, title: "Original", isShortcut: false)
+        let id = try XCTUnwrap(store.bookmark(for: page)?.id)
+        XCTAssertEqual(store.bookmark(for: page)?.createdAt, clock)
+        clock = Date(timeIntervalSince1970: 200)
+        try store.saveBookmark(url: page, title: "Edited", isShortcut: true)
+        try store.setPinned(id: id, enabled: true)
+        await store.updateIcon(bookmarkID: id, candidates: [URL(string: "https://example.com/icon.png")!]) { _ in Data([1]) }
+        XCTAssertEqual(BrowserStore(fileURL: file).bookmark(for: page)?.createdAt, Date(timeIntervalSince1970: 100))
+        let old = BrowserBookmark(id: UUID(), url: URL(string: "https://example.com/old")!, title: "Old", isShortcut: true)
+        let legacy = try JSONEncoder().encode(old)
+        let decoded = try JSONDecoder().decode(BrowserBookmark.self, from: legacy)
+        XCTAssertNil(decoded.createdAt)
+        XCTAssertNil(decoded.pinnedAt)
+        let legacyObject = try JSONSerialization.jsonObject(with: legacy)
+        try JSONSerialization.data(withJSONObject: ["bookmarks": [legacyObject], "history": []]).write(to: file)
+        let oldStore = BrowserStore(fileURL: file)
+        XCTAssertFalse(oldStore.groupsBookmarksByDomain)
+        try oldStore.saveBookmark(url: old.url, title: "Edited old bookmark", isShortcut: false)
+        XCTAssertNil(BrowserStore(fileURL: file).bookmark(for: old.url)?.createdAt)
+    }
+
+    func testBookmarkPinOrderPersistsAndUnpinRestoresOriginalOrderWithoutChangingShortcuts() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("library.json")
+        var clock = Date(timeIntervalSince1970: 100)
+        let store = BrowserStore(fileURL: file, now: { clock })
+        for path in ["one", "two", "three"] {
+            try store.saveBookmark(url: URL(string: "https://example.com/" + path)!, title: path, isShortcut: true)
+        }
+        let original = store.bookmarks.map(\.id)
+        let oldest = try XCTUnwrap(store.bookmarks.last?.id)
+        let middle = store.bookmarks[1].id
+        try store.setPinned(id: oldest, enabled: true)
+        clock = Date(timeIntervalSince1970: 200)
+        try store.setPinned(id: middle, enabled: true)
+        XCTAssertEqual(store.sortedBookmarks.map(\.id), [middle, oldest, original[0]])
+        XCTAssertEqual(store.shortcuts.map(\.id), original)
+        XCTAssertEqual(BrowserStore(fileURL: file).sortedBookmarks.map(\.id), [middle, oldest, original[0]])
+        try store.setPinned(id: middle, enabled: false)
+        try store.setPinned(id: oldest, enabled: false)
+        XCTAssertEqual(store.sortedBookmarks.map(\.id), original)
+        XCTAssertTrue(store.bookmarks.allSatisfy(\.isShortcut))
+        clock = Date(timeIntervalSince1970: 50)
+        try store.setPinned(id: oldest, enabled: true)
+        try store.setPinned(id: middle, enabled: true)
+        XCTAssertEqual(BrowserStore(fileURL: file).sortedBookmarks.map(\.id), [middle, oldest, original[0]],
+                       "Pin order must remain stable even when two actions share the same clock value")
+    }
+
+    func testBookmarkGroupsSortDomainsAndKeepPinsInsideTheirOwnGroup() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = BrowserStore(fileURL: folder.appendingPathComponent("library.json"))
+        for address in ["https://www.example.co.uk/old", "https://zebra.com", "https://m.example.co.uk/new", "https://alice.github.io", "https://bob.github.io"] {
+            try store.saveBookmark(url: URL(string: address)!, title: address, isShortcut: false)
+        }
+        let old = try XCTUnwrap(store.bookmarks.first { $0.url.path == "/old" })
+        try store.setPinned(id: old.id, enabled: true)
+        XCTAssertEqual(store.bookmarkGroups.map(\.domain), ["alice.github.io", "bob.github.io", "example.co.uk", "zebra.com"])
+        let group = try XCTUnwrap(store.bookmarkGroups.first { $0.domain == "example.co.uk" })
+        XCTAssertEqual(group.bookmarks.map { $0.url.path }, ["/old", "/new"])
+        try store.setPinned(id: old.id, enabled: false)
+        XCTAssertEqual(store.bookmarkGroups.first { $0.domain == "example.co.uk" }?.bookmarks.map { $0.url.path }, ["/new", "/old"])
+    }
+
+    func testBookmarkGroupingPreferencePersistsButExpandedGroupsStayInSession() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("library.json")
+        let store = BrowserStore(fileURL: file)
+        XCTAssertFalse(store.groupsBookmarksByDomain)
+        try store.setBookmarkGrouping(true)
+        store.toggleBookmarkGroup("example.com")
+        store.toggleBookmarkGroup("apple.com")
+        XCTAssertEqual(store.expandedBookmarkDomains, ["example.com", "apple.com"])
+        try store.setBookmarkGrouping(false)
+        try store.setBookmarkGrouping(true)
+        XCTAssertEqual(store.expandedBookmarkDomains.count, 2)
+        let reopened = BrowserStore(fileURL: file)
+        XCTAssertTrue(reopened.groupsBookmarksByDomain)
+        XCTAssertTrue(reopened.expandedBookmarkDomains.isEmpty)
+        try reopened.setBookmarkGrouping(false)
+        XCTAssertFalse(BrowserStore(fileURL: file).groupsBookmarksByDomain)
+    }
+
+    func testOfflineBookmarkDomainRulesHandlePublicSuffixesExceptionsAndIndependentSites() throws {
+        let cases = [
+            ("https://NEWS.Example.COM.:443/a", "example.com"),
+            ("https://m.example.co.uk", "example.co.uk"),
+            ("https://a.example.co.jp", "example.co.jp"),
+            ("https://a.city.kawasaki.jp", "city.kawasaki.jp"),
+            ("https://a.foo.kawasaki.jp", "a.foo.kawasaki.jp"),
+            ("https://a.www.ck", "www.ck"),
+            ("https://a.b.ck", "a.b.ck"),
+            ("https://alice.github.io", "alice.github.io"),
+            ("https://sub.bob.github.io", "bob.github.io"),
+            ("https://127.0.0.1:8443", "127.0.0.1"),
+            ("https://[::1]:8443", "::1"),
+            ("https://localhost", "localhost"),
+            ("https://co.uk", "co.uk"),
+            ("https://www.食狮.公司.cn", "xn--85x722f.xn--55qx5d.cn")
+        ]
+        for (address, expected) in cases {
+            XCTAssertEqual(BookmarkDomain.site(for: try XCTUnwrap(URL(string: address))), expected, address)
+        }
+    }
+
+    func testCorruptedBookmarkLibraryDoesNotOverwriteDataWhenChangingGrouping() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let original = Data("unreadable".utf8)
+        try original.write(to: file)
+        let store = BrowserStore(fileURL: file)
+        XCTAssertThrowsError(try store.setBookmarkGrouping(true))
+        XCTAssertFalse(store.groupsBookmarksByDomain)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
     func testBrowserBookmarksPersistAndShortcutRemovalKeepsBookmark() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -932,6 +1059,122 @@ final class VideoFileStoreTests: XCTestCase {
         try store.deleteBookmark(id: id)
         XCTAssertTrue(store.shortcuts.isEmpty)
         XCTAssertTrue(BrowserStore(fileURL: file).bookmarks.isEmpty)
+    }
+
+    func testBookmarkIconsPersistShareAndDeleteOnlyLastReference() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("library.json")
+        let store = BrowserStore(fileURL: file)
+        let first = URL(string: "https://example.com/one")!
+        let second = URL(string: "https://example.com/two")!
+        let icon = URL(string: "https://example.com/icon.png")!
+        let data = Data("cached-image".utf8)
+        var loads = 0
+        for page in [first, second] {
+            try store.saveBookmark(url: page, title: "Example", isShortcut: true)
+            let id = try XCTUnwrap(store.bookmark(for: page)?.id)
+            await store.updateIcon(bookmarkID: id, candidates: [icon]) { _ in
+                loads += 1
+                return data
+            }
+        }
+        XCTAssertEqual(loads, 1)
+        let firstID = try XCTUnwrap(store.bookmark(for: first)?.id)
+        let secondID = try XCTUnwrap(store.bookmark(for: second)?.id)
+        try store.setShortcut(id: firstID, enabled: false)
+        XCTAssertEqual(store.iconData(for: store.bookmark(for: first)!), data)
+        try store.deleteBookmark(id: firstID)
+        let reopened = BrowserStore(fileURL: file)
+        XCTAssertEqual(reopened.iconData(for: reopened.bookmark(for: second)!), data)
+        try store.deleteBookmark(id: secondID)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("Icons").path).count, 0)
+    }
+
+    func testBookmarkIconFailureKeepsExistingAndDeletionDiscardsDownload() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = BrowserStore(fileURL: folder.appendingPathComponent("library.json"))
+        let page = URL(string: "https://example.com")!
+        let icon = URL(string: "https://example.com/icon.png")!
+        try store.saveBookmark(url: page, title: "Example", isShortcut: true)
+        let id = try XCTUnwrap(store.bookmarks.first?.id)
+        await store.updateIcon(bookmarkID: id, candidates: [icon]) { _ in Data([1]) }
+        await store.updateIcon(bookmarkID: id, candidates: [URL(string: "https://example.com/new.png")!]) { _ in nil }
+        XCTAssertEqual(store.iconData(for: store.bookmarks[0]), Data([1]))
+        await store.updateIcon(bookmarkID: id, candidates: [URL(string: "https://example.com/late.png")!]) { _ in
+            try? store.deleteBookmark(id: id)
+            return Data([2])
+        }
+        XCTAssertTrue(store.bookmarks.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("Icons").path).count, 0)
+    }
+
+    func testWebsiteIconNormalizesRasterAndRejectsNonImages() throws {
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        XCTAssertNotNil(WebsiteIcon.normalizedPNG(png))
+        XCTAssertNil(WebsiteIcon.normalizedPNG(Data("<html>error</html>".utf8)))
+    }
+
+    #if canImport(JavaScriptCore)
+    func testWebsiteIconDiscoveryPrefersTouchIconsResolvesURLsAndKeepsFallback() throws {
+        let context = try XCTUnwrap(JSContext())
+        let resolve: @convention(block) (String, String) -> String = { value, base in
+            URL(string: value, relativeTo: URL(string: base))?.absoluteURL.absoluteString ?? ""
+        }
+        context.setObject(resolve, forKeyedSubscript: "resolveURL" as NSString)
+        context.evaluateScript("""
+        class URL {
+            constructor(value, base) {
+                this.href = resolveURL(value, base);
+                this.protocol = this.href.split(':')[0] + ':';
+                this.username = this.href.includes('@') ? 'blocked' : '';
+                this.password = '';
+            }
+        }
+        const location = {href: 'https://example.com/watch'};
+        const declarations = [
+            {rel: 'icon', href: '/small.ico', sizes: '16x16'},
+            {rel: 'apple-touch-icon', href: 'touch.png', sizes: '180x180'},
+            {rel: 'icon', href: 'http://example.com/unsafe.png'},
+            {rel: 'icon', href: ''}
+        ];
+        const document = {
+            baseURI: 'https://example.com/assets/',
+            querySelectorAll: () => declarations.map(item => ({getAttribute: key => item[key] || null}))
+        };
+        """)
+        let result = context.evaluateScript("(function() {" + WebsiteIcon.discoveryScript + "})()")?.toArray() as? [String]
+        XCTAssertNil(context.exception)
+        XCTAssertEqual(result, ["https://example.com/assets/touch.png", "https://example.com/small.ico", "https://example.com/favicon.ico"])
+    }
+    #endif
+
+    #if canImport(UIKit)
+    func testWebsiteIconDiscoveryInWebKit() async throws {
+        let webView = WKWebView()
+        webView.loadHTMLString("""
+        <html><head>
+        <link rel="icon" href="/small.ico" sizes="16x16">
+        <link rel="apple-touch-icon" href="touch.png" sizes="180x180">
+        </head><body>Icon discovery</body></html>
+        """, baseURL: URL(string: "https://example.com/assets/"))
+        for _ in 0..<100 {
+            if !webView.isLoading, webView.url != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let result = try await webView.callAsyncJavaScript(WebsiteIcon.discoveryScript,
+            arguments: [:], in: nil, contentWorld: .defaultClient) as? [String]
+        XCTAssertEqual(result, ["https://example.com/assets/touch.png", "https://example.com/small.ico", "https://example.com/favicon.ico"])
+        webView.stopLoading()
+    }
+    #endif
+
+    func testLegacyBookmarksDecodeWithoutIcons() throws {
+        let bookmark = BrowserBookmark(id: UUID(), url: URL(string: "https://example.com")!, title: "Old", isShortcut: true)
+        let data = try JSONEncoder().encode(bookmark)
+        let decoded = try JSONDecoder().decode(BrowserBookmark.self, from: data)
+        XCTAssertNil(decoded.iconURL)
     }
 
     func testBrowserHistoryDeduplicatesCapsAt100AndPersistsDeletion() throws {

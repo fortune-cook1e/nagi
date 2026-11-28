@@ -4,8 +4,10 @@ struct BrowserCollectionView: View {
     let store: BrowserStore
     let showingHistory: Bool
     let onOpen: (URL) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draft: BookmarkDraft?
     @State private var confirmingClear = false
+    @State private var deletingBookmark: BrowserBookmark?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -16,7 +18,8 @@ struct BrowserCollectionView: View {
             } else {
                 List {
                     if showingHistory { historyRows }
-                    else { bookmarkRows }
+                    else if store.groupsBookmarksByDomain { groupedBookmarkRows }
+                    else { bookmarkRows(store.sortedBookmarks) }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden)
             }
@@ -30,11 +33,31 @@ struct BrowserCollectionView: View {
                     Button { confirmingClear = true } label: { Image(systemName: "trash") }
                         .disabled(store.history.isEmpty).accessibilityLabel("清空历史记录")
                 }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { perform { try store.setBookmarkGrouping(!store.groupsBookmarksByDomain) } } label: {
+                        Image(systemName: store.groupsBookmarksByDomain ? "list.bullet" : "list.bullet.indent")
+                    }
+                    .accessibilityLabel(store.groupsBookmarksByDomain ? "切换普通列表" : "按网站分组")
+                    .accessibilityValue(store.groupsBookmarksByDomain ? "网站分组" : "普通列表")
+                }
             }
         }
         .confirmationDialog("清空历史记录？", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("清空", role: .destructive) { perform { try store.clearHistory() } }
             Button("取消", role: .cancel) {}
+        }
+        .alert("删除这条收藏？", isPresented: Binding(
+            get: { deletingBookmark != nil },
+            set: { if !$0 { deletingBookmark = nil } }
+        ), presenting: deletingBookmark) { bookmark in
+            Button("取消", role: .cancel) { deletingBookmark = nil }
+            Button("删除收藏", role: .destructive) {
+                deletingBookmark = nil
+                perform { try store.deleteBookmark(id: bookmark.id) }
+            }
+        } message: { bookmark in
+            Text("「\(bookmark.title)」\n删除后无法恢复。")
         }
         .sheet(item: $draft) { draft in BookmarkEditor(store: store, draft: draft) }
         .alert("无法保存更改", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
@@ -42,19 +65,69 @@ struct BrowserCollectionView: View {
         } message: { Text(errorMessage ?? "") }
     }
 
-    private var bookmarkRows: some View {
-        ForEach(store.bookmarks) { bookmark in
+    private var groupedBookmarkRows: some View {
+        ForEach(store.bookmarkGroups) { group in
+            let expanded = store.expandedBookmarkDomains.contains(group.domain)
+            Section {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+                        store.toggleBookmarkGroup(group.domain)
+                    }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.medium)).foregroundStyle(NagiStyle.secondary)
+                            .rotationEffect(.degrees(expanded ? 90 : 0))
+                        Text(group.domain).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Spacer()
+                        Text("\(group.bookmarks.count)").font(.caption.monospacedDigit()).foregroundStyle(NagiStyle.secondary)
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("bookmark-group-" + group.domain)
+                .accessibilityLabel("\(expanded ? "收起" : "展开") \(group.domain)，\(group.bookmarks.count) 条收藏")
+                .listRowSeparator(.hidden)
+                .listRowBackground(NagiStyle.background)
+                if expanded { bookmarkRows(group.bookmarks, indent: 18) }
+            }
+        }
+    }
+
+    private func bookmarkRows(_ bookmarks: [BrowserBookmark], indent: CGFloat = 0) -> some View {
+        ForEach(bookmarks) { bookmark in
             HStack(spacing: 8) {
                 Button { onOpen(bookmark.url) } label: {
-                    siteLabel(title: bookmark.title, url: bookmark.url)
-                }.buttonStyle(.plain)
-                if bookmark.isShortcut {
+                    siteLabel(title: bookmark.title, url: bookmark.url,
+                              iconData: store.iconData(for: bookmark), createdAt: bookmark.createdAt)
+                }
+                .buttonStyle(.plain)
+
+                if bookmark.pinnedAt != nil {
                     Image(systemName: "pin.fill").font(.caption).foregroundStyle(NagiStyle.accent)
+                        .accessibilityLabel("已置顶")
+                }
+                if bookmark.isShortcut {
+                    Image(systemName: "house.fill").font(.caption).foregroundStyle(NagiStyle.secondary)
                         .accessibilityLabel("快捷入口")
                 }
-                Menu { bookmarkActions(bookmark) } label: {
-                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
-                }.accessibilityLabel("管理收藏：\(bookmark.title)")
+            }
+            .padding(.leading, indent)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                // Keep the row visible until the confirmation is accepted.
+                Button { deletingBookmark = bookmark } label: {
+                    Label("删除", systemImage: "trash")
+                }.tint(.red)
+                Button {
+                    perform { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
+                } label: {
+                    Label(bookmark.isShortcut ? "移除入口" : "设为入口", systemImage: "house")
+                }.tint(NagiStyle.accent)
+                Button {
+                    perform { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
+                } label: {
+                    Label(bookmark.pinnedAt == nil ? "置顶" : "取消置顶", systemImage: bookmark.pinnedAt == nil ? "pin" : "pin.slash")
+                }.tint(.orange)
             }
             .contextMenu { bookmarkActions(bookmark) }
             .listRowBackground(NagiStyle.background)
@@ -86,32 +159,43 @@ struct BrowserCollectionView: View {
     }
 
     @ViewBuilder private func bookmarkActions(_ bookmark: BrowserBookmark) -> some View {
-        Button("编辑", systemImage: "pencil") {
+        Button("编辑名称", systemImage: "pencil") {
             draft = BookmarkDraft(url: bookmark.url, title: bookmark.title, isShortcut: bookmark.isShortcut)
         }
-        Button(bookmark.isShortcut ? "移除快捷入口" : "设为快捷入口", systemImage: bookmark.isShortcut ? "pin.slash" : "pin") {
+        Button(bookmark.pinnedAt == nil ? "置顶" : "取消置顶", systemImage: bookmark.pinnedAt == nil ? "pin" : "pin.slash") {
+            perform { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
+        }
+        Button(bookmark.isShortcut ? "移除快捷入口" : "设为快捷入口", systemImage: "house") {
             perform { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
         }
         Button("删除收藏", systemImage: "trash", role: .destructive) {
-            perform { try store.deleteBookmark(id: bookmark.id) }
+            deletingBookmark = bookmark
         }
     }
 
-    private func siteLabel(title: String, url: URL) -> some View {
+    private func siteLabel(title: String, url: URL, iconData: Data? = nil, createdAt: Date? = nil) -> some View {
         HStack(spacing: 12) {
-            Text(String(title.prefix(1)).uppercased())
-                .font(.headline).foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 10))
-                .accessibilityHidden(true)
+            WebsiteIconView(title: title, data: iconData, size: 40)
             VStack(alignment: .leading, spacing: 5) {
                 Text(title).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
                 Text(url.host ?? url.absoluteString).font(.caption).foregroundStyle(NagiStyle.secondary).lineLimit(1)
+                if let createdAt {
+                    Text("收藏于 \(Self.bookmarkDate.string(from: createdAt))")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(NagiStyle.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 10).contentShape(Rectangle())
     }
+    private static let bookmarkDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy/MM/dd HH:mm"
+        return formatter
+    }()
+
     private func dayTitle(_ date: Date) -> String {
         if Calendar.current.isDateInToday(date) { return "今天" }
         if Calendar.current.isDateInYesterday(date) { return "昨天" }
@@ -126,6 +210,7 @@ struct BookmarkEditor: View {
     @Environment(\.dismiss) private var dismiss
     let store: BrowserStore
     @State var draft: BookmarkDraft
+    var onSave: () -> Void = {}
     @State private var errorMessage: String?
 
     var body: some View {
@@ -144,6 +229,7 @@ struct BookmarkEditor: View {
                     Button("保存") {
                         do {
                             try store.saveBookmark(url: draft.url, title: draft.title, isShortcut: draft.isShortcut)
+                            onSave()
                             dismiss()
                         } catch { errorMessage = "无法保存收藏，请稍后重试。" }
                     }
