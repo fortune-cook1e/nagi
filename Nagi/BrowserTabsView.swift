@@ -172,7 +172,7 @@ private struct BrowserTabPage: View {
         BrowserView(browser: browser, tabCount: tabs.session.tabs.count, onNewTab: onNewTab, onShowTabs: tabs.showOverview)
             .fullScreenCover(item: Binding(get: { browser.nativeSession }, set: { browser.nativeSession = $0 }),
                              onDismiss: { browser.finishNativePlayback() }) { session in
-                PlaybackView(webSession: session, library: library) { position, failed in
+                PlaybackView(webSession: session, library: library, updateOnlineID: browser.updatingOnlineVideoID) { position, failed in
                     browser.recordNativeExit(position: position, failed: failed)
                 }
             }

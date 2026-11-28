@@ -29,6 +29,12 @@ struct RootView: View {
         }
         .task { await library.cleanupExpiredTrash() }
         .onChange(of: selection) { _, _ in updateBrowserActivity() }
+        .onChange(of: library.sourceRequestID) { _, id in
+            guard let id, let video = library.online.item(id, unlocked: library.vault.isUnlocked) else { return }
+            library.sourceRequestID = nil
+            selection = .browser
+            browser.openOnlineSource(video)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active && library.showingTrash { library.closeTrash() }
             if phase == .background { library.closePrivate(preservePlayback: true) }

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import AVFoundation
 
 @MainActor
 @Observable
@@ -8,6 +9,17 @@ final class LibraryModel {
     let vault = PrivateVault()
     let history = PlaybackHistory()
     let timepoints = VideoTimepointStore()
+    let online = OnlineVideoStore()
+    var showingOnline = false
+    var onlineSession: WebPlaybackSession?
+    @ObservationIgnored var activePlaybackSource: PlaybackSource?
+    var suspendedOnlineID: UUID?
+    var loadingOnlineID: UUID?
+    var failedOnlineID: UUID?
+    var pendingOnlineFailureID: UUID?
+    var sourceRequestID: UUID?
+    @ObservationIgnored var onlineTask: Task<Void, Never>?
+    @ObservationIgnored var onlineRequestID: UUID?
     private var activeImports = 0
     private var trashGeneration = 0
     var trashedVideos: [TrashedVideo] = []
@@ -61,9 +73,12 @@ final class LibraryModel {
     }
 
     func closePrivate(preservePlayback: Bool = false) {
-        if let currentVideo, currentVideo.isPrivate {
-            if preservePlayback { suspendedPrivateVideo = currentVideo }
-            self.currentVideo = nil
+        cancelOnlinePreparation()
+        let source = activePlaybackSource ?? onlineSession?.source ?? currentVideo.map { PlaybackSource(video: $0) }
+        if let source, source.isPrivate {
+            suspendedOnlineID = preservePlayback ? source.savedVideoID : nil
+            suspendedPrivateVideo = preservePlayback ? source.localVideo : nil
+            currentVideo = nil; onlineSession = nil; activePlaybackSource = nil
         }
         closeTrash()
         vault.lock()
@@ -132,6 +147,7 @@ final class LibraryModel {
             storageRevision += 1
             await refresh()
             showingPrivate = false
+            showingOnline = false
             notice = "已恢复到普通列表"
         } catch { errorMessage = "恢复失败，视频仍保留在回收站。请检查设备空间后重试。" }
     }
@@ -158,6 +174,8 @@ final class LibraryModel {
             let report = try await store.emptyTrash()
             applyTrashCleanup(report)
             trashedVideos.removeAll { report.removedIDs.contains($0.id) }
+            let removed = try online.purge(online.trashItems(unlocked: trashUnlocked).map(\.id), unlocked: trashUnlocked)
+            cleanupTimepoints(removed.map(\.timepointKey))
             if report.failedCount > 0 { errorMessage = "部分视频未能删除，失败项目仍保留在回收站，请重试。" }
             else { notice = "回收站已清空" }
         } catch { errorMessage = "清空失败，回收站中的文件已保留。" }
@@ -168,6 +186,8 @@ final class LibraryModel {
             let report = try await store.cleanupExpiredTrash()
             applyTrashCleanup(report)
             trashedVideos.removeAll { report.removedIDs.contains($0.id) }
+            let removed = try online.cleanupExpired()
+            cleanupTimepoints(removed.map(\.timepointKey))
             if report.failedCount > 0 { errorMessage = "部分到期视频未能清理，将在下次打开 App 时重试。" }
         } catch { errorMessage = "无法清理到期视频，文件已保留，请稍后重试。" }
     }
@@ -178,7 +198,7 @@ final class LibraryModel {
         if !result.removedIDs.isEmpty { storageRevision += 1 }
     }
 
-    private func cleanupTimepoints(_ keys: [String]) {
+    func cleanupTimepoints(_ keys: [String]) {
         do { try timepoints.removeSources(keys) }
         catch { errorMessage = "视频已删除，但部分时间点缓存未能清理。" }
     }

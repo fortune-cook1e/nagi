@@ -22,6 +22,7 @@ final class PlaybackModel {
     private var seekGeneration = 0
     private var resumeRevision = 0
     private var pendingSeekResume = false
+    @ObservationIgnored var onSaveProgress: ((Double, Double) -> Void)?
 
     convenience init(video: VideoFile, history: PlaybackHistory) {
         self.init(source: PlaybackSource(video: video), history: history)
@@ -51,7 +52,7 @@ final class PlaybackModel {
             if saved > 0 && saved < duration - (source.localVideo == nil ? 0 : 0.5) {
                 _ = await player.seek(to: CMTime(seconds: saved, preferredTimescale: 600))
                 position = saved
-                resumeNotice = source.localVideo != nil
+                resumeNotice = source.localVideo != nil || source.savedVideoID != nil
             }
             try Task.checkCancellation()
             isReady = true
@@ -177,6 +178,7 @@ final class PlaybackModel {
     }
 
     func saveProgress() {
+        if isReady { onSaveProgress?(position, duration) }
         guard let video = source.localVideo else { return }
         history.save(video, position: position, duration: duration)
     }

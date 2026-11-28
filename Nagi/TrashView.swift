@@ -2,14 +2,16 @@ import SwiftUI
 
 private enum TrashConfirmation {
     case video(TrashedVideo)
+    case online(OnlineVideo)
     case all(count: Int, bytes: Int64)
     var title: String {
-        switch self { case .video: "永久删除这个视频？"; case .all: "清空回收站？" }
+        switch self { case .video, .online: "永久删除这个视频？"; case .all: "清空回收站？" }
     }
     var message: String {
         switch self {
         case .video(let item):
             "\(item.originalName) · \(ByteCountFormatter.string(fromByteCount: item.video.size, countStyle: .file))\n删除后无法恢复。"
+        case .online(let item): "\(item.title)\n收藏记录删除后无法恢复。"
         case .all(let count, let bytes):
             "\(count) 个视频 · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))\n删除后无法恢复。"
         }
@@ -21,6 +23,8 @@ struct TrashView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var confirmation: TrashConfirmation?
     private var bytes: Int64 { library.trashedVideos.reduce(0) { $0 + $1.video.size } }
+    private var onlineItems: [OnlineVideo] { library.online.trashItems(unlocked: library.trashUnlocked && library.vault.isUnlocked) }
+    private var count: Int { library.trashedVideos.count + onlineItems.count }
 
     var body: some View {
         NavigationStack {
@@ -28,13 +32,13 @@ struct TrashView: View {
                 if library.trashUnlocked && scenePhase == .active {
                     VStack(spacing: 0) {
                         HStack {
-                            Text("\(library.trashedVideos.count) 个视频 · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
+                            Text("\(count) 个视频 · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
                             Spacer()
                             Text("保留 7 天")
                         }
                         .font(.caption).foregroundStyle(NagiStyle.secondary)
                         .padding(.horizontal, 24).padding(.vertical, 16)
-                        if library.trashedVideos.isEmpty {
+                        if count == 0 {
                             Spacer()
                             VStack(spacing: 16) {
                                 Image(systemName: "trash").font(.system(size: 36, weight: .light))
@@ -54,6 +58,16 @@ struct TrashView: View {
                                             Button { Task { await library.restore(item) } } label: {
                                                 Label("恢复", systemImage: "arrow.uturn.backward")
                                             }.tint(NagiStyle.accent)
+                                        }
+                                        .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
+                                        .listRowBackground(NagiStyle.background)
+                                        .listRowSeparatorTint(.white.opacity(0.08))
+                                }
+                                ForEach(onlineItems) { item in
+                                    OnlineVideoRow(video: item, store: library.online, footer: "剩余 \(item.remainingDays()) 天")
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                            Button { confirmation = .online(item) } label: { Label("删除", systemImage: "trash") }.tint(.red)
+                                            Button { library.restoreOnline(item.id) } label: { Label("恢复", systemImage: "arrow.uturn.backward") }.tint(NagiStyle.accent)
                                         }
                                         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
                                         .listRowBackground(NagiStyle.background)
@@ -79,9 +93,9 @@ struct TrashView: View {
                         .accessibilityLabel("返回视频列表")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("清空") { confirmation = .all(count: library.trashedVideos.count, bytes: bytes) }
+                    Button("清空") { confirmation = .all(count: count, bytes: bytes) }
                         .foregroundStyle(.red)
-                        .disabled(library.trashedVideos.isEmpty || library.trashBusy || !library.trashUnlocked)
+                        .disabled(count == 0 || library.trashBusy || !library.trashUnlocked)
                 }
             }
         }
@@ -93,6 +107,7 @@ struct TrashView: View {
                 Task {
                     switch request {
                     case .video(let item): await library.permanentlyDelete(item)
+                    case .online(let item): library.purgeOnline([item.id])
                     case .all: await library.emptyTrash()
                     }
                 }

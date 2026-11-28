@@ -30,6 +30,13 @@ final class BrowserTabsModel {
         updateActivity()
     }
 
+    func openOnlineSource(_ video: OnlineVideo) {
+        showingOverview = false
+        setActive(true)
+        current?.open(video.pageURL)
+        current?.updatingOnlineVideoID = video.id
+    }
+
     func showOverview() {
         guard current?.nativeSession == nil else { return }
         capturePreview()

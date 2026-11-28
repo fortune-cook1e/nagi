@@ -42,7 +42,11 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
         return url
     }
     func applicableCookies(_ cookies: [HTTPCookie], pageHost: String, now: Date = .now) -> [HTTPCookie] {
-        guard let url = nativeURL, let host = url.host?.lowercased(), host == pageHost.lowercased() else { return [] }
+        guard let url = nativeURL else { return [] }
+        return Self.applicableCookies(cookies, mediaURL: url, pageHost: pageHost, now: now)
+    }
+    static func applicableCookies(_ cookies: [HTTPCookie], mediaURL url: URL, pageHost: String, now: Date = .now) -> [HTTPCookie] {
+        guard let host = url.host?.lowercased(), host == pageHost.lowercased() else { return [] }
         let path = url.path.isEmpty ? "/" : url.path
         return cookies.filter { cookie in
             let domain = cookie.domain.lowercased()

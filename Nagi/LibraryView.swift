@@ -10,11 +10,22 @@ struct LibraryView: View {
     @State private var accessPurpose: PrivateAccessPurpose?
     @State private var accessSucceeded = false
     @State private var pendingMove: VideoFile?
+    @State private var pendingOnlineMove: UUID?
     @State private var pendingTrash = false
+    private var visibleLocal: [VideoFile] { library.showingOnline && !library.showingPrivate ? [] : library.displayedVideos }
+    private var visibleOnline: [OnlineVideo] { library.showingOnline || library.showingPrivate ? library.displayedOnlineVideos : [] }
+    private var listIsEmpty: Bool { visibleLocal.isEmpty && visibleOnline.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            if !library.showingPrivate {
+                Picker("视频来源", selection: Binding(get: { library.showingOnline }, set: { library.showingOnline = $0 })) {
+                    Text("本地").tag(false)
+                    Text("在线收藏").tag(true)
+                }
+                .pickerStyle(.segmented).padding(.horizontal, 24).padding(.bottom, 16)
+            }
             if library.vault.enabled && library.vault.entryVisible && !library.showingPrivate {
                 Button { requestPrivate() } label: {
                     HStack {
@@ -28,12 +39,12 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 24).padding(.bottom, 12)
             }
-            if library.isLoading && library.displayedVideos.isEmpty {
+            if library.isLoading && listIsEmpty {
                 Spacer()
                 ProgressView().accessibilityLabel("正在读取视频")
                     .foregroundStyle(NagiStyle.secondary)
                 Spacer()
-            } else if library.displayedVideos.isEmpty {
+            } else if listIsEmpty {
                 emptyLibrary
             } else {
                 videoList
@@ -75,11 +86,16 @@ struct LibraryView: View {
             }
         }
         .fullScreenCover(isPresented: Binding(
-            get: { library.currentVideo != nil },
-            set: { if !$0 { library.currentVideo = nil } }
-        )) {
+            get: { library.currentVideo != nil || library.onlineSession != nil },
+            set: { if !$0 { library.currentVideo = nil; library.onlineSession = nil } }
+        ), onDismiss: {
+            library.failedOnlineID = library.pendingOnlineFailureID
+            library.pendingOnlineFailureID = nil
+        }) {
             if let video = library.currentVideo {
                 PlaybackView(video: video, library: library, onShake: shake)
+            } else if let session = library.onlineSession {
+                PlaybackView(webSession: session, library: library) { _, _ in }
             }
         }
         .fullScreenCover(isPresented: Binding(
@@ -92,7 +108,7 @@ struct LibraryView: View {
         }
         .background(ShakeDetector(onShake: shake).frame(width: 0, height: 0))
         .overlay {
-            if scenePhase != .active && (library.showingPrivate || library.currentVideo?.isPrivate == true) {
+            if scenePhase != .active && (library.showingPrivate || library.currentVideo?.isPrivate == true || library.onlineSession?.source.isPrivate == true) {
                 NagiStyle.background.ignoresSafeArea()
                     .overlay(Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(NagiStyle.accent))
             }
@@ -106,10 +122,12 @@ struct LibraryView: View {
             Text(library.errorMessage ?? "")
         }
         .task(id: isActive) {
+            if !isActive { library.cancelOnlinePreparation() }
             guard isActive else { return }
             await library.refresh()
             guard !Task.isCancelled else { return }
             resumePrivatePlaybackIfNeeded()
+            if let message = library.online.loadError { library.errorMessage = message }
         }
         .task(id: library.notice) {
             guard library.notice != nil else { return }
@@ -119,11 +137,19 @@ struct LibraryView: View {
             } catch { }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { library.cancelOnlinePreparation(); library.failedOnlineID = nil }
             if phase == .active && isActive {
                 Task { await library.refresh() }
                 resumePrivatePlaybackIfNeeded()
             }
         }
+        .alert("暂时无法播放", isPresented: Binding(get: { library.failedOnlineID != nil }, set: { if !$0 { library.failedOnlineID = nil } })) {
+            if let id = library.failedOnlineID {
+                Button("重试") { library.failedOnlineID = nil; library.playOnline(id) }
+                Button("打开来源网页") { library.failedOnlineID = nil; library.sourceRequestID = id }
+            }
+            Button("取消", role: .cancel) { library.failedOnlineID = nil }
+        } message: { Text("链接可能已失效、需要登录或网络暂不可用。收藏记录仍然保留。") }
     }
 
     private var header: some View {
@@ -174,13 +200,13 @@ struct LibraryView: View {
                 .font(.system(size: 48, weight: .ultraLight))
                 .foregroundStyle(NagiStyle.accent)
                 .accessibilityHidden(true)
-            Text(library.showingPrivate ? "还没有私密视频" : "还没有视频")
+            Text(library.showingPrivate ? "还没有私密视频" : library.showingOnline ? "还没有在线收藏" : "还没有视频")
                 .font(.title3.weight(.medium))
             if library.showingPrivate {
                 Text("左滑视频可移入")
                     .font(.subheadline).foregroundStyle(NagiStyle.secondary)
             }
-            Button {
+            if !library.showingOnline || library.showingPrivate { Button {
                 if library.showingPrivate { library.showingPrivate = false }
                 else { showingImporter = true }
             } label: {
@@ -194,6 +220,7 @@ struct LibraryView: View {
             }
             .disabled(library.isImporting)
             .padding(.top, 6)
+            }
             Spacer()
         }
         .padding(.horizontal, 24)
@@ -202,7 +229,7 @@ struct LibraryView: View {
 
     private var videoList: some View {
         List {
-            ForEach(library.displayedVideos) { video in
+            ForEach(visibleLocal) { video in
                 SwipeVideoRow(video: video, progress: library.history.fraction(for: video)) {
                     library.currentVideo = video
                 } move: {
@@ -219,6 +246,18 @@ struct LibraryView: View {
                 .listRowBackground(NagiStyle.background)
                 .listRowSeparatorTint(.white.opacity(0.08))
             }
+            ForEach(visibleOnline) { video in
+                SwipeOnlineVideoRow(video: video, library: library) {
+                    if library.vault.enabled { library.moveOnline(video.id) }
+                    else {
+                        pendingOnlineMove = video.id; accessSucceeded = false
+                        accessPurpose = library.vault.hasPIN ? .enable : .setup
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
+                .listRowBackground(NagiStyle.background)
+                .listRowSeparatorTint(.white.opacity(0.08))
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -227,7 +266,7 @@ struct LibraryView: View {
     }
 
     private func resumePrivatePlaybackIfNeeded() {
-        guard isActive, scenePhase == .active, library.suspendedPrivateVideo != nil else { return }
+        guard isActive, scenePhase == .active, library.suspendedPrivateVideo != nil || library.suspendedOnlineID != nil else { return }
         accessSucceeded = false
         accessPurpose = .unlock
     }
@@ -245,14 +284,19 @@ struct LibraryView: View {
             if succeeded { Task { await library.openTrash() } }
             return
         }
-        guard accessSucceeded else { pendingMove = nil; library.suspendedPrivateVideo = nil; return }
+        guard accessSucceeded else { pendingMove = nil; pendingOnlineMove = nil; library.suspendedPrivateVideo = nil; library.suspendedOnlineID = nil; return }
         accessSucceeded = false
         Task {
-            if let video = pendingMove {
+            if let id = pendingOnlineMove {
+                pendingOnlineMove = nil; library.moveOnline(id)
+            } else if let video = pendingMove {
                 pendingMove = nil
                 await library.move(video)
             } else {
                 await library.openPrivate()
+                if let id = library.suspendedOnlineID, library.vault.isUnlocked {
+                    library.suspendedOnlineID = nil; library.playOnline(id)
+                }
                 if let video = library.suspendedPrivateVideo, library.vault.isUnlocked {
                     library.suspendedPrivateVideo = nil
                     library.currentVideo = video

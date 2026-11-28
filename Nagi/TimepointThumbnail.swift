@@ -70,6 +70,8 @@ final class TimepointThumbnailCapture {
 
 struct TimepointThumbnail: View {
     let url: URL?
+    var width: CGFloat = 88
+    var height: CGFloat = 52
     @State private var image: UIImage?
     var body: some View {
         ZStack {
@@ -77,7 +79,7 @@ struct TimepointThumbnail: View {
             if let image { Image(uiImage: image).resizable().scaledToFit() }
             else { Image(systemName: "photo").foregroundStyle(NagiStyle.secondary) }
         }
-        .frame(width: 88, height: 52)
+        .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .accessibilityHidden(true)
         .task(id: url) {

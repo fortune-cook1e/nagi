@@ -50,6 +50,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         var failed = false
     }
     var nativeSession: WebPlaybackSession?
+    var updatingOnlineVideoID: UUID?
     private var detectedVideos: [String: DetectedVideo] = [:]
     private var handoff = WebVideoHandoffState()
     @ObservationIgnored private var handoffTask: Task<Void, Never>?
@@ -509,7 +510,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             pendingAsset = nil
             updateMediaState()
             let source = PlaybackSource(webURL: url, title: fresh.title.isEmpty ? title : fresh.title,
-                                        asset: asset, startPosition: fresh.currentTime, pageURL: self.url)
+                                        asset: asset, startPosition: fresh.currentTime, pageURL: self.url,
+                                        cookieHost: video.frame.securityOrigin.host)
             nativeSession = WebPlaybackSession(id: token, source: source)
         } catch {
             if handoff.token == token {
