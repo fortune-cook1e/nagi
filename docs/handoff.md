@@ -3,11 +3,8 @@
 Replace this snapshot after a non-trivial task or interruption; Git holds history.
 Verify the checkout before relying on it. Keep temporary progress here, long-term rules in their canonical documents, and personal data out.
 
-- **Task:** three features committed (source-webpage swipe, browser settings, mini-player).
-- **Completed:**
-  - Source-webpage trailing swipe action on online favorites (`OnlineVideoRow.swift`).
-  - Browser settings page with configurable video analysis duration filter (`BrowserSettingsView.swift`, `BrowserStore.swift`, `BrowserModel.swift`, `BrowserView.swift`, `WebVideoHandoff.swift`).
-  - In-app floating mini-player with free positioning, pinch-resize, tap controls (`MiniPlayerOverlay.swift`, `LibraryModel.swift`, `PlaybackView.swift`, `RootView.swift`).
-- **Verification:** 133 tests passed (0 failures); build/install to simulator pending.
-- **Pending:** user experience acceptance on the simulator; push not requested.
-- **Next:** build and install to simulator, then wait for user feedback.
+- **Task:** improve the playback quality picker presentation.
+- **Completed:** changed the quality picker in `PlaybackView.swift` from a bottom panel into a button-anchored popover with a compact vertical list and a checkmark for the active quality. Kept the existing quality switching and source-page route when no alternatives are available.
+- **Verification:** Swift syntax parsing and `git diff --check` passed.
+- **Blocked:** Xcode build and simulator discovery could not complete because the sandbox denied Xcode access to `/tmp` and CoreSimulator/Xcode support paths. No app build, test, install or UX acceptance is verified. The user has also separately reported an unresolved `PhosphorSwift` module dependency.
+- **Next:** after sandbox access is updated, build and test using the steps in [development](development.md), install to Nagi Online QA, and ask the user to verify the picker experience.

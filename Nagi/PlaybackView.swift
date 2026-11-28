@@ -128,7 +128,8 @@ struct PlaybackView: View {
             let safeArea = controlInsets(geometry.safeAreaInsets)
             let fullCanvas = landscape || dismissal.awaitingPortrait
             let playerHeight = fullCanvas ? geometry.size.height : geometry.size.width * 9 / 16
-            let dockedPanel = landscape && geometry.size.width > geometry.size.height && menu != nil
+            let dockedPanel = landscape && geometry.size.width > geometry.size.height &&
+                menu != nil && menu != .quality
             let playerWidth = geometry.size.width - (dockedPanel ? sidePanelWidth(for: geometry.size) : 0)
             let playerInsets = EdgeInsets(top: safeArea.top, leading: safeArea.leading,
                                           bottom: safeArea.bottom, trailing: dockedPanel ? 0 : safeArea.trailing)
@@ -275,9 +276,10 @@ struct PlaybackView: View {
         playbackSessionView
         .overlay {
             GeometryReader { geometry in
-                let dockedPanel = landscape && geometry.size.width > geometry.size.height && menu != nil
+                let dockedPanel = landscape && geometry.size.width > geometry.size.height &&
+                    menu != nil && menu != .quality
                 ZStack(alignment: .bottom) {
-                    if let menu, !dockedPanel {
+                    if let menu, !dockedPanel, menu != .quality {
                         Color.black.opacity(0.2)
                             .ignoresSafeArea()
                             .onTapGesture { self.menu = nil }
@@ -539,6 +541,12 @@ struct PlaybackView: View {
                             }
                             .accessibilityLabel("选择清晰度，当前\(playback.qualityLabel)")
                             .disabled(!playback.isReady || playback.isSwitchingQuality || playback.errorMessage != nil)
+                            .popover(isPresented: Binding(
+                                get: { menu == .quality },
+                                set: { if !$0 && menu == .quality { menu = nil } }
+                            ), arrowEdge: .bottom) {
+                                qualityPanel()
+                            }
                         }
                         iconButton(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: landscape ? "退出全屏" : "全屏播放", width: controlWidth) {
                             if isBrowserPlayback && landscape { close() }
@@ -795,28 +803,65 @@ struct PlaybackView: View {
     }
 
     private func qualityPanel() -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("清晰度").font(.headline)
-                Spacer()
-                iconButton("xmark", label: "关闭清晰度选项") { menu = nil }
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            Text("清晰度")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(NagiStyle.secondary)
+                .padding(.horizontal, 8)
             if playback.qualityChoices.count < 2 {
                 Text(playback.source.savedVideoID == nil ? "当前来源没有其他可用清晰度。" : "该收藏未包含其他清晰度，可从来源网页重新分析。")
-                    .font(.subheadline).foregroundStyle(NagiStyle.secondary)
+                    .font(.subheadline)
+                    .foregroundStyle(NagiStyle.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
                 if let video = onlineRecord {
-                    Button("前往来源网页") { library.sourceRequestID = video.id; close() }
-                        .font(.subheadline).foregroundStyle(NagiStyle.accent).frame(minHeight: 44)
+                    Button("前往来源网页") {
+                        menu = nil
+                        library.sourceRequestID = video.id
+                        close()
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(NagiStyle.accent)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 8)
                 }
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
-                ForEach(playback.qualityChoices) { quality in
-                    option(quality.label, selected: playback.activeQualityURL == quality.url) {
-                        playback.switchQuality(quality); menu = nil; showControls()
-                    }.disabled(playback.isSwitchingQuality)
+            } else {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(playback.qualityChoices) { quality in
+                            let selected = playback.activeQualityURL == quality.url
+                            Button {
+                                playback.switchQuality(quality)
+                                menu = nil
+                                showControls()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text(quality.label)
+                                    Spacer(minLength: 0)
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 13, weight: .semibold))
+                                    }
+                                }
+                                .font(.subheadline.weight(selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? NagiStyle.accent : .white)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.horizontal, 12)
+                                .background(selected ? NagiStyle.accent.opacity(0.16) : .clear,
+                                            in: RoundedRectangle(cornerRadius: 10))
+                                .contentShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
+                .frame(maxHeight: 240)
             }
-        }.padding(.horizontal, 16).padding(.top, 8)
+        }
+        .padding(10)
+        .frame(width: 208)
+        .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 16))
+        .presentationCompactAdaptation(.popover)
     }
 
     private func playerPanel(_ selected: PlayerMenu) -> some View {
