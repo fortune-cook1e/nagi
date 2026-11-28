@@ -3,8 +3,8 @@
 Replace this snapshot after a non-trivial task or interruption; Git holds history.
 Verify the checkout before relying on it. Keep temporary progress here, long-term rules in their canonical documents, and personal data out.
 
-- **Task:** improve the playback quality picker presentation.
-- **Completed:** changed the quality picker in `PlaybackView.swift` from a bottom panel into a button-anchored popover with a compact vertical list and a checkmark for the active quality. Kept the existing quality switching and source-page route when no alternatives are available.
-- **Verification:** Swift syntax parsing and `git diff --check` passed.
-- **Blocked:** Xcode build and simulator discovery could not complete because the sandbox denied Xcode access to `/tmp` and CoreSimulator/Xcode support paths. No app build, test, install or UX acceptance is verified. The user has also separately reported an unresolved `PhosphorSwift` module dependency.
-- **Next:** after sandbox access is updated, build and test using the steps in [development](development.md), install to Nagi Online QA, and ask the user to verify the picker experience.
+- **Task:** set the provided root PNG as Nagi's app icon and synchronize README previews.
+- **Completed:** resized `ghost-deep-twilight.png` to 1024×1024 at `Nagi/Assets.xcassets/AppIcon.appiconset/AppIcon.png`; both READMEs already reference that asset and now describe the new art. The user removed the root source PNG after it was copied.
+- **Verification:** app icon is a 1024×1024 PNG, the asset catalog JSON parses, both README image links resolve, and `git diff --check` passes.
+- **Blocked:** no Xcode build or simulator verification; the existing sandbox restriction on Xcode/CoreSimulator paths remains.
+- **Next:** build/install to the designated simulator when Xcode and CoreSimulator access is available; verify the icon on device/simulator.

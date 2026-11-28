@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="Nagi/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="80" alt="Nagi icon" />
+  <img src="Nagi/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="80" alt="Nagi app icon: a cream ghost on a deep blue background" />
   <h1>Nagi · 凪</h1>
   <p><b>A personal iPhone video player. Watch offline. Browse freely.</b></p>
   <p>English · <a href="README_CN.md">中文</a></p>

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="Nagi/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="80" alt="Nagi 图标" />
+  <img src="Nagi/Assets.xcassets/AppIcon.appiconset/AppIcon.png" width="80" alt="Nagi 应用图标：深蓝背景上的奶油色幽灵" />
   <h1>Nagi · 凪</h1>
   <p><b>给自己用的 iPhone 视频播放器。离线观看，也能浏览网页。</b></p>
   <p><a href="README.md">English</a> · 中文</p>
