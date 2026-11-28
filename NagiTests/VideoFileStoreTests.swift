@@ -13,6 +13,128 @@ import WebKit
 
 @MainActor
 final class VideoFileStoreTests: XCTestCase {
+    func testDownloadMetricsUseRecentBytesForSpeedAndKnownTotalForPercentage() {
+        var transfer = BrowserDownloadTransfer()
+        transfer.update(receivedBytes: 0, totalBytes: 1_000, at: 0)
+        XCTAssertNil(transfer.bytesPerSecond)
+        transfer.update(receivedBytes: 200, totalBytes: 1_000, at: 1)
+        XCTAssertEqual(transfer.bytesPerSecond ?? -1, 200, accuracy: 0.01)
+        XCTAssertEqual(transfer.fractionCompleted ?? -1, 0.2, accuracy: 0.001)
+        XCTAssertEqual(transfer.percentage, 20)
+        transfer.update(receivedBytes: 600, totalBytes: 1_000, at: 2)
+        XCTAssertEqual(transfer.bytesPerSecond ?? -1, 300, accuracy: 0.01)
+        transfer.update(receivedBytes: 600, totalBytes: 1_000, at: 4)
+        XCTAssertEqual(transfer.bytesPerSecond ?? -1, 0, accuracy: 0.01,
+                       "A stalled transfer must not keep displaying the old speed")
+    }
+
+    func testUnknownDownloadSizeDoesNotInventAPercentageAndNewTransfersResetMetrics() {
+        var transfer = BrowserDownloadTransfer()
+        transfer.update(receivedBytes: 100, totalBytes: -1, at: 0)
+        transfer.update(receivedBytes: 300, totalBytes: 0, at: 1)
+        XCTAssertEqual(transfer.receivedBytes, 300)
+        XCTAssertNil(transfer.totalBytes)
+        XCTAssertNil(transfer.fractionCompleted)
+        XCTAssertNil(transfer.percentage)
+        XCTAssertEqual(transfer.bytesPerSecond ?? -1, 200, accuracy: 0.01)
+        transfer = BrowserDownloadTransfer()
+        XCTAssertEqual(transfer.receivedBytes, 0)
+        XCTAssertNil(transfer.bytesPerSecond)
+        transfer.update(receivedBytes: 150, totalBytes: 100, at: 10)
+        XCTAssertEqual(transfer.percentage, 100)
+        transfer.update(receivedBytes: 10, totalBytes: 100, at: 11)
+        XCTAssertNil(transfer.bytesPerSecond, "A reset byte counter must not produce a negative rate")
+        transfer.update(receivedBytes: 20, totalBytes: 100, at: 11)
+        XCTAssertNil(transfer.bytesPerSecond, "Duplicate sample timestamps must not divide by zero")
+        transfer.finish(receivedBytes: 20)
+        XCTAssertEqual(transfer.totalBytes, 20)
+        XCTAssertEqual(transfer.percentage, 100)
+    }
+
+    func testDownloadIntentDoesNotTurnOrdinaryPopupsIntoDownloads() {
+        let download = URL(string: "https://cdn.example.com/download/480p?id=one")!
+        XCTAssertFalse(BrowserDownloadPolicy.shouldStart(download, declaredDownload: false, linkActivated: true),
+                       "A normal HTML download page must not be mistaken for a video file")
+        XCTAssertFalse(BrowserDownloadPolicy.shouldStart(download, declaredDownload: false, linkActivated: false))
+        XCTAssertTrue(BrowserDownloadPolicy.shouldStart(download, declaredDownload: false, linkActivated: false, recentDownloadGesture: true))
+        XCTAssertTrue(BrowserDownloadPolicy.shouldStart(URL(string: "https://example.com/file.mp4?token=one")!, declaredDownload: false, linkActivated: true))
+        XCTAssertTrue(BrowserDownloadPolicy.shouldStart(URL(string: "https://example.com/file")!, declaredDownload: true, linkActivated: false))
+        XCTAssertFalse(BrowserDownloadPolicy.shouldStart(URL(string: "https://ads.example.com/landing")!, declaredDownload: false, linkActivated: true))
+        XCTAssertFalse(BrowserDownloadPolicy.shouldStart(URL(string: "http://example.com/download.mp4")!, declaredDownload: true, linkActivated: true))
+    }
+
+    #if canImport(UIKit)
+    func testNewTabFeedbackOnlyChangesWhenANewTabIsActuallyCreated() throws {
+        let folder = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let tabs = BrowserTabsModel(store: BrowserStore(fileURL: folder.appendingPathComponent("library.json")),
+                                    session: BrowserTabSession(fileURL: folder.appendingPathComponent("tabs.json")))
+        tabs.setActive(true)
+        XCTAssertNil(tabs.newTabID)
+        XCTAssertTrue(tabs.canAddTab)
+        tabs.add()
+        XCTAssertEqual(tabs.newTabID, tabs.session.selectedID)
+        XCTAssertTrue(try XCTUnwrap(tabs.current).showingHome)
+        for _ in 0..<8 { tabs.add() }
+        XCTAssertFalse(tabs.canAddTab)
+        let selected = tabs.session.selectedID
+        let feedback = tabs.newTabID
+        tabs.add()
+        XCTAssertEqual(tabs.session.tabs.count, 10)
+        XCTAssertEqual(tabs.session.selectedID, selected)
+        XCTAssertEqual(tabs.newTabID, feedback)
+        tabs.setActive(false)
+    }
+    #endif
+
+    func testDownloadedFilenameRejectsHTMLAndNormalizesOnlyMP4Responses() {
+        let url = URL(string: "https://cdn.example.com/download")!
+        let mp4 = URLResponse(url: url, mimeType: "video/mp4", expectedContentLength: 100, textEncodingName: nil)
+        XCTAssertEqual(BrowserDownloadPolicy.filename(response: mp4, suggestedFilename: "../../clip.mp4"), "clip.mp4")
+        XCTAssertEqual(BrowserDownloadPolicy.filename(response: mp4, suggestedFilename: "480p"), "480p.mp4")
+        let html = URLResponse(url: url, mimeType: "text/html", expectedContentLength: 100, textEncodingName: nil)
+        XCTAssertNil(BrowserDownloadPolicy.filename(response: html, suggestedFilename: "clip.mp4"))
+        let binary = URLResponse(url: url, mimeType: "application/octet-stream", expectedContentLength: 100, textEncodingName: nil)
+        XCTAssertEqual(BrowserDownloadPolicy.filename(response: binary, suggestedFilename: "clip.mp4"), "clip.mp4")
+        XCTAssertNil(BrowserDownloadPolicy.filename(response: binary, suggestedFilename: "setup.zip"))
+        let failure = HTTPURLResponse(url: url, statusCode: 403, httpVersion: nil, headerFields: ["Content-Type": "video/mp4"])!
+        XCTAssertNil(BrowserDownloadPolicy.filename(response: failure, suggestedFilename: "clip.mp4"))
+    }
+
+    func testCompletedDownloadMovesIntoOrdinaryLibraryWithoutOverwritingOrKeepingASecondCopy() async throws {
+        try await withStore { directory, incoming, store in
+            let original = directory.appendingPathComponent("clip.mp4")
+            try Data("original".utf8).write(to: original)
+            let downloaded = incoming.appendingPathComponent("payload.mp4")
+            try Data("downloaded".utf8).write(to: downloaded)
+            let saved = try await store.importDownloadedVideo(from: downloaded, filename: "clip.mp4")
+            XCTAssertEqual(saved.url.lastPathComponent, "clip (1).mp4")
+            XCTAssertFalse(saved.isPrivate)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: downloaded.path))
+            XCTAssertEqual(try Data(contentsOf: original), Data("original".utf8))
+            XCTAssertEqual(try Data(contentsOf: saved.url), Data("downloaded".utf8))
+            let videos = try await store.scan()
+            XCTAssertEqual(videos.count, 2)
+        }
+    }
+
+    func testCompletedDownloadRejectsUnsafeNamesAndRetainsStagingOnPublishFailure() async throws {
+        try await withStore { directory, incoming, store in
+            let downloaded = incoming.appendingPathComponent("payload.mp4")
+            try Data("downloaded".utf8).write(to: downloaded)
+            for name in ["../escape.mp4", ".hidden.mp4", "file.mov"] {
+                do { _ = try await store.importDownloadedVideo(from: downloaded, filename: name); XCTFail("Unsafe name accepted") }
+                catch { XCTAssertTrue(FileManager.default.fileExists(atPath: downloaded.path)) }
+            }
+            let blockedDirectory = incoming.appendingPathComponent("not-a-directory")
+            try Data().write(to: blockedDirectory)
+            let blocked = VideoFileStore(directory: blockedDirectory)
+            do { _ = try await blocked.importDownloadedVideo(from: downloaded, filename: "clip.mp4"); XCTFail("Publication should fail") }
+            catch { XCTAssertTrue(FileManager.default.fileExists(atPath: downloaded.path)) }
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        }
+    }
+
     func testScanOnlyIncludesTopLevelRegularMP4Files() async throws {
         try await withStore { directory, _, store in
             try Data("first".utf8).write(to: directory.appendingPathComponent("first.mp4"))
@@ -719,6 +841,54 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertTrue(state.finish(next))
     }
 
+    func testNativeVideoSelectionUsesTheExplicitTargetAndRejectsKnownAds() {
+        func candidate(_ id: String, phase: WebVideoPhase, interaction: Double, area: Double = 100,
+                       paused: Bool = false) -> WebVideoCandidate {
+            var value = WebVideoCandidate(documentID: "page", elementID: id, src: "https://example.com/" + id + ".mp4",
+                title: id, currentTime: 2, duration: 100, paused: paused, area: area,
+                protected: false, userInitiated: interaction > 0, event: "candidate")
+            value.phase = phase
+            value.interactionAt = interaction
+            return value
+        }
+        let autoplayAd = candidate("ad", phase: .advertisement, interaction: 0, area: 90000)
+        let main = candidate("main", phase: .content, interaction: 10, area: 1000, paused: true)
+        XCTAssertEqual(WebVideoSelection.select([autoplayAd, main]), .ready(main))
+        XCTAssertEqual(WebVideoSelection.select([candidate("main", phase: .content, interaction: 0)]), .uncertain)
+        let normal = candidate("main", phase: .unknown, interaction: 10)
+        XCTAssertEqual(WebVideoSelection.select([normal, autoplayAd]), .ready(normal))
+        XCTAssertEqual(WebVideoSelection.select([candidate("main", phase: .awaitingContent, interaction: 10)]), .waiting)
+        XCTAssertEqual(WebVideoSelection.select([main, candidate("new-ad", phase: .advertisement, interaction: 20)]), .advertisement)
+        XCTAssertEqual(WebVideoSelection.select([main, candidate("hidden", phase: .content, interaction: 30, area: 0)]), .ready(main))
+        XCTAssertEqual(WebVideoSelection.select([main, candidate("ambiguous", phase: .content, interaction: 10)]), .uncertain)
+    }
+
+    func testExplicitNormalVideoWithoutAdMetadataCanStillUseNativePlayback() {
+        var normal = WebVideoCandidate(documentID: "normal-page", elementID: "main", src: "https://example.com/main.mp4",
+            title: "Ordinary player", currentTime: 120, duration: 600, paused: false, area: 320 * 180,
+            protected: false, userInitiated: true, event: "candidate")
+        normal.interactionAt = 10
+        normal.phase = .unknown
+        XCTAssertEqual(WebVideoSelection.select([normal]), .ready(normal),
+                       "Missing player-specific metadata must not prevent playback of an explicitly chosen normal video")
+    }
+
+    func testWebpageCrossSiteAndPopupRequestsRequireApprovalWithoutBlockingPlayerFrames() throws {
+        let page = URL(string: "https://www.example.co.uk/watch")!
+        func blocked(_ target: String, main: Bool = true, popup: Bool = false) -> Bool {
+            BrowserNavigationPolicy.requiresApproval(URL(string: target)!, from: page, isMainFrame: main, isNewWindow: popup)
+        }
+        XCTAssertFalse(blocked("https://m.example.co.uk/next"))
+        XCTAssertTrue(blocked("https://ads.example.net/redirect"))
+        XCTAssertTrue(blocked("https://www.example.co.uk/next", popup: true))
+        XCTAssertTrue(blocked("https://ads.example.net/redirect", popup: true))
+        XCTAssertFalse(blocked("https://ads.example.net/preroll", main: false))
+        XCTAssertFalse(BrowserNavigationPolicy.requiresApproval(URL(string: "https://bob.github.io")!,
+            from: URL(string: "https://alice.github.io")!, isMainFrame: false, isNewWindow: false))
+        XCTAssertTrue(BrowserNavigationPolicy.requiresApproval(URL(string: "https://bob.github.io")!,
+            from: URL(string: "https://alice.github.io")!, isMainFrame: true, isNewWindow: false))
+    }
+
     func testWebVideoCandidateRejectsBlobLocalInsecureAndProtectedSources() {
         func candidate(_ src: String, protected: Bool = false) -> WebVideoCandidate {
             WebVideoCandidate(documentID: "page", elementID: "v1", src: src, title: "Video", currentTime: 15,
@@ -749,6 +919,133 @@ final class VideoFileStoreTests: XCTestCase {
     }
 
     #if canImport(JavaScriptCore)
+    private func webAdContext() throws -> JSContext {
+        let context = try XCTUnwrap(JSContext())
+        context.evaluateScript("""
+        var messages=[], handlers={}, time=1000;
+        Date.now=()=>++time;
+        var crypto={randomUUID:()=> 'document'};
+        var innerWidth=800, innerHeight=600;
+        var setTimeout=()=>1;
+        var MutationObserver=function(){this.observe=()=>{};};
+        function URL(value){this.href=value;}
+        function makeVideo(name, ad){
+          const value={name,isConnected:true,currentSrc:'https://example.com/'+name+'.mp4',src:'',
+            currentTime:10,duration:100,paused:false,readyState:4,played:{length:1},mediaKeys:null,ad,
+            rect:{left:0,top:0,right:640,bottom:360,width:640,height:360},
+            getBoundingClientRect(){return this.rect;},
+            getAttribute(key){return key==='data-nagi-player-phase'?'content':key==='data-nagi-phase-source'?this.currentSrc:null;},
+            closest(selector){return selector.includes('[data-ad-slot]')?(this.ad?this:null):this.root;},
+            addEventListener(){},play(){return Promise.resolve();}};
+          value.root={current:value,querySelectorAll(selector){return selector==='video'?[this.current]:[];}};
+          return value;
+        }
+        var main=makeVideo('main',false), ad=makeVideo('ad',true), videoList=[main,ad];
+        var document={title:'Fixture',baseURI:'https://example.com/',
+          querySelectorAll:selector=>selector==='video'?videoList:[],
+          addEventListener:(name,fn)=>{handlers[name]=fn;}};
+        var window={webkit:{messageHandlers:{nagiVideo:{postMessage:value=>messages.push(value)}}}};
+        """)
+        context.evaluateScript(WebVideoScript.source)
+        XCTAssertNil(context.exception)
+        return context
+    }
+
+    func testWebAdDetectionNeedsTrustedPlayerInteractionAndDoesNotTrustPlayEvents() throws {
+        let context = try webAdContext()
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').userInitiated")?.toBool(), false)
+        context.evaluateScript("handlers.pointerdown({isTrusted:false,target:main});")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').userInitiated")?.toBool(), false)
+        context.evaluateScript("handlers.pointerdown({isTrusted:true,target:main});")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').userInitiated")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').phase")?.toString(), "content")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').phase")?.toString(), "advertisement")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').userInitiated")?.toBool(), false)
+        XCTAssertNil(context.exception)
+    }
+
+    func testCustomOverlayClickFindsTheVideoUnderItsActualPosition() throws {
+        let context = try webAdContext()
+        context.evaluateScript("""
+        main.closest=()=>null;main.getAttribute=()=>null;
+        ad.rect={left:700,top:0,right:1000,bottom:180,width:300,height:180};
+        const overlay={closest:()=>null};
+        handlers.pointerdown({isTrusted:true,target:overlay,clientX:100,clientY:100});
+        """)
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').userInitiated")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').phase")?.toString(), "unknown")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').userInitiated")?.toBool(), false)
+        XCTAssertNil(context.exception)
+    }
+
+    func testOverlappingVideosDoNotTurnAnUnrelatedOverlayClickIntoAGuess() throws {
+        let context = try webAdContext()
+        context.evaluateScript("handlers.pointerdown({isTrusted:true,target:{closest:()=>null},clientX:100,clientY:100});")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').userInitiated")?.toBool(), false)
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').userInitiated")?.toBool(), false)
+        XCTAssertNil(context.exception)
+    }
+
+    func testWebPrerollSkipWaitsForAChangedReadyContentSource() throws {
+        let context = try webAdContext()
+        context.evaluateScript("handlers.pointerdown({isTrusted:true,target:ad});__nagiVideo.state('v2');ad.ad=false;")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').phase")?.toString(), "awaitingContent",
+                       "Removing the ad UI while the same ad source remains must not allow takeover")
+        context.evaluateScript("ad.currentSrc='https://example.com/real.mp4';ad.readyState=1;")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').phase")?.toString(), "awaitingContent")
+        context.evaluateScript("ad.readyState=4;ad.played.length=1;")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').phase")?.toString(), "content")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').userInitiated")?.toBool(), true)
+        context.evaluateScript("ad.ad=true;")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v2').phase")?.toString(), "advertisement",
+                       "A midroll ad must invalidate an earlier content classification")
+        XCTAssertNil(context.exception)
+    }
+
+    func testPrerollWaitingDoesNotMislabelThePausedContentSourceAsAnAd() throws {
+        let context = try webAdContext()
+        context.evaluateScript("main.ad=true;main.paused=true;__nagiVideo.state('v1');main.ad=false;")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').phase")?.toString(), "content")
+        XCTAssertNil(context.exception)
+    }
+
+    func testSelectedPlayerSurvivesReplacingItsVideoElement() throws {
+        let context = try webAdContext()
+        context.evaluateScript("""
+        handlers.pointerdown({isTrusted:true,target:main});
+        const root=main.root;main.isConnected=false;
+        const replacement=makeVideo('replacement',false);
+        replacement.root=root;root.current=replacement;videoList=[replacement,ad];
+        """)
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.snapshot().find(value=>value.src.includes('replacement')).userInitiated")?.toBool(), true)
+        XCTAssertNil(context.exception)
+    }
+
+    func testExplicitVideoTargetSurvivesTheAutomaticScanLimit() throws {
+        let context = try webAdContext()
+        context.evaluateScript("""
+        main.isConnected=false;ad.isConnected=false;
+        videoList=Array.from({length:64},(_,index)=>makeVideo('ad'+index,true));
+        main=makeVideo('chosen-main',false);videoList.push(main);
+        __nagiVideo.snapshot();handlers.pointerdown({isTrusted:true,target:main});
+        """)
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.snapshot()[0].src")?.toString(), "https://example.com/chosen-main.mp4")
+        XCTAssertLessThanOrEqual(context.evaluateScript("__nagiVideo.snapshot().length")?.toInt32() ?? 100, 64)
+        XCTAssertNil(context.exception)
+    }
+
+    func testWebCandidateSnapshotDropsRemovedVideosAndRefreshesVisibility() throws {
+        let context = try webAdContext()
+        context.evaluateScript("main.rect={left:10000,top:0,right:10640,bottom:360,width:640,height:360};")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.state('v1').area")?.toDouble(), 0)
+        context.evaluateScript("ad.isConnected=false;videoList=[main];__nagiVideo.snapshot();")
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.snapshot().length")?.toInt32(), 1)
+        XCTAssertEqual(context.evaluateScript("messages.some(value=>value.elementID==='v2'&&value.removed)")?.toBool(), true)
+        XCTAssertEqual(context.evaluateScript("__nagiVideo.restore('v1',80,true,'https://example.com/different.mp4')")?.toBool(), false)
+        XCTAssertEqual(context.evaluateScript("main.currentTime")?.toDouble(), 10)
+        XCTAssertNil(context.exception)
+    }
+
     func testWebVideoEventsOnlyReportCandidatesWithoutAutomaticHandoff() throws {
         let context = try XCTUnwrap(JSContext())
         context.evaluateScript("""
@@ -907,12 +1204,11 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: safeFile), unsafeData)
     }
 
-    func testBrowserNewWindowsRequireAnExplicitLinkAndSafeDestination() throws {
-        let url = try XCTUnwrap(URL(string: "https://example.com"))
-        XCTAssertTrue(BrowserNavigationPolicy.allowsNewWindow(url, isLinkActivated: true, isDownload: false))
-        XCTAssertFalse(BrowserNavigationPolicy.allowsNewWindow(url, isLinkActivated: false, isDownload: false))
-        XCTAssertFalse(BrowserNavigationPolicy.allowsNewWindow(url, isLinkActivated: true, isDownload: true))
-        XCTAssertFalse(BrowserNavigationPolicy.allowsNewWindow(URL(string: "file:///tmp/a")!, isLinkActivated: true, isDownload: false))
+    func testAllWebsiteWindowsRequireApprovalEvenFromTheSameSiteOrAnEmptyPage() {
+        let page = URL(string: "https://example.com")!
+        XCTAssertTrue(BrowserNavigationPolicy.requiresApproval(page, from: page, isMainFrame: true, isNewWindow: true))
+        XCTAssertTrue(BrowserNavigationPolicy.requiresApproval(page, from: nil, isMainFrame: true, isNewWindow: true))
+        XCTAssertTrue(BrowserNavigationPolicy.requiresApproval(page, from: page, isMainFrame: false, isNewWindow: true))
     }
 
     func testBookmarkDatesStayAtFirstSaveAndLegacyDatesRemainUnknown() async throws {
@@ -1387,6 +1683,130 @@ final class VideoFileStoreTests: XCTestCase {
     }
 
     #if canImport(UIKit)
+    private func waitForWebCondition(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("WebKit fixture did not reach the expected state")
+                throw CancellationError()
+            }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+    }
+
+    func testWebKitBlocksExternalNavigationKeepsOldPageAndApprovesOnlyOneNewTab() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = BrowserStore(fileURL: directory.appendingPathComponent("library.json"))
+        let browser = BrowserModel(store: store)
+        defer { browser.dispose() }
+        let page = URL(string: "https://example.test/watch")!
+        browser.setActive(true)
+        browser.prepareNewWindow(url: page)
+        browser.webView.frame = CGRect(x: 0, y: 0, width: 400, height: 600)
+        browser.webView.loadHTMLString("<html><body><p id='original'>Original page</p><video style='width:320px;height:180px' src='blob:https://example.test/fixture'></video></body></html>", baseURL: page)
+        try await waitForWebCondition { browser.url == page && !browser.isLoading && browser.hasVideoCandidate }
+        _ = try await browser.webView.callAsyncJavaScript("location.href = 'https://ads.other.test/landing';", arguments: [:], in: nil, contentWorld: .page)
+        try await waitForWebCondition { browser.blockedNavigation != nil }
+        XCTAssertEqual(browser.addressURL, page)
+        XCTAssertTrue(browser.hasVideoCandidate, "Cancelling an ad navigation must not discard the old player's candidate")
+        let retained = try await browser.webView.callAsyncJavaScript("return !!document.getElementById('original');", arguments: [:], in: nil, contentWorld: .page) as? Bool
+        XCTAssertEqual(retained, true)
+        browser.webView(browser.webView, didStartProvisionalNavigation: nil)
+        XCTAssertTrue(browser.hasVideoCandidate, "Starting a provisional navigation must preserve the committed player's candidate until commit")
+        XCTAssertEqual(browser.addressURL, page)
+        let blocked = try XCTUnwrap(browser.blockedNavigation)
+        var openings = 0
+        let child = BrowserModel(store: store)
+        defer { child.dispose() }
+        browser.onNewWindow = { _, destination in
+            openings += 1
+            XCTAssertEqual(destination, blocked.url)
+            child.prepareNewWindow(url: destination)
+            return child.webView
+        }
+        browser.openBlockedNavigation(blocked.id)
+        browser.openBlockedNavigation(blocked.id)
+        XCTAssertEqual(openings, 1)
+        XCTAssertNil(browser.blockedNavigation)
+        child.stop()
+        _ = try await browser.webView.callAsyncJavaScript("location.href = 'https://ads.other.test/landing';", arguments: [:], in: nil, contentWorld: .page)
+        try await waitForWebCondition { browser.blockedNavigation != nil }
+        XCTAssertEqual(browser.addressURL, page, "Approving another tab must not grant the original page a permanent exception")
+    }
+
+    func testWebKitPlayerPhaseBridgeWaitsForPrerollSourceToChange() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.add(TestWebMessageSink(), contentWorld: .defaultClient, name: "nagiVideo")
+        configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.playerPhaseSource,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.source,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 600), configuration: configuration)
+        let page = URL(string: "https://example.test/watch")!
+        webView.loadHTMLString("""
+        <html><body data-phase="advertisement" data-source="https://media.example.test/ad.mp4">
+          <div id="player" class="video-js"><video id="video" style="width:320px;height:180px"></video></div>
+          <script>
+          Object.defineProperty(document.getElementById('video'),'currentSrc',{get:()=>document.body.dataset.source});
+          window.videojs={getPlayer:()=>({ads:{isInAdMode:()=>document.body.dataset.phase==='advertisement'}})};
+          </script>
+        </body></html>
+        """, baseURL: page)
+        try await waitForWebCondition { !webView.isLoading && webView.url != nil }
+        // Only media properties are stubbed; DOM, content worlds and bridge are real WebKit.
+        _ = try await webView.callAsyncJavaScript("""
+        const video = document.getElementById('video');
+        Object.defineProperties(video, {
+          currentSrc:{get:()=>document.body.dataset.source}, readyState:{get:()=>4}, played:{get:()=>({length:1})}, paused:{get:()=>false}
+        });
+        return globalThis.__nagiVideo.snapshot();
+        """, arguments: [:], in: nil, contentWorld: .defaultClient)
+        func phase() async throws -> String? {
+            _ = try await webView.callAsyncJavaScript("globalThis.__nagiPlayerPhase.refresh();", arguments: [:], in: nil, contentWorld: .page)
+            return try await webView.callAsyncJavaScript("return globalThis.__nagiVideo.snapshot()[0]?.phase;", arguments: [:], in: nil, contentWorld: .defaultClient) as? String
+        }
+        let ad = try await phase()
+        XCTAssertEqual(ad, "advertisement")
+        _ = try await webView.callAsyncJavaScript("document.body.dataset.phase='content';", arguments: [:], in: nil, contentWorld: .page)
+        let notYetChanged = try await phase()
+        XCTAssertEqual(notYetChanged, "awaitingContent")
+        _ = try await webView.callAsyncJavaScript("document.body.dataset.source='https://media.example.test/main.mp4';", arguments: [:], in: nil, contentWorld: .page)
+        let main = try await phase()
+        XCTAssertEqual(main, "content")
+        webView.stopLoading()
+    }
+
+    func testBrowserToolbarsStayCollapsedUntilHomeAndResetForNewSession() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = BrowserStore(fileURL: directory.appendingPathComponent("library.json"))
+        let browser = BrowserModel(store: store)
+        defer { browser.dispose() }
+        XCTAssertFalse(browser.toolbarsCollapsed)
+        browser.toggleToolbars()
+        XCTAssertFalse(browser.toolbarsCollapsed, "Home must always keep both bars visible")
+        browser.open(URL(string: "https://example.com/one")!)
+        browser.toggleToolbars()
+        XCTAssertTrue(browser.toolbarsCollapsed)
+        browser.open(URL(string: "https://example.com/two")!)
+        browser.reload()
+        browser.goBack()
+        browser.goForward()
+        XCTAssertTrue(browser.toolbarsCollapsed, "Navigation and refresh must preserve the user's choice")
+        browser.toggleToolbars()
+        XCTAssertFalse(browser.toolbarsCollapsed)
+        browser.toggleToolbars()
+        XCTAssertTrue(browser.toolbarsCollapsed)
+        let newSession = BrowserModel(store: store)
+        XCTAssertFalse(newSession.toolbarsCollapsed, "The collapsed state must not persist across launches")
+        newSession.dispose()
+        browser.goHome()
+        XCTAssertFalse(browser.toolbarsCollapsed)
+        browser.goBack()
+        XCTAssertFalse(browser.toolbarsCollapsed, "Leaving home must start with visible toolbars")
+    }
+
     func testBrowserTabPagesAreLazyBoundedAndDisposedOnEviction() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1556,3 +1976,10 @@ private final class ControlledSeekPlayer: AVPlayer, @unchecked Sendable {
         callback?(finished)
     }
 }
+
+#if canImport(UIKit)
+@MainActor
+private final class TestWebMessageSink: NSObject, WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {}
+}
+#endif

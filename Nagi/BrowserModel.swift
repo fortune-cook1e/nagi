@@ -2,10 +2,16 @@ import AVFoundation
 import Observation
 import WebKit
 
+struct BlockedBrowserNavigation: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 @MainActor
 @Observable
 final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     let store: BrowserStore
+    let downloads: BrowserDownloads
     @ObservationIgnored var onStateChanged: ((BrowserModel) -> Void)?
     @ObservationIgnored var onNewWindow: ((WKWebViewConfiguration, URL) -> WKWebView?)?
     @ObservationIgnored let webView: WKWebView
@@ -16,12 +22,20 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var showingHome = true
+    private(set) var toolbarsCollapsed = false
     private(set) var loadFailed = false
     var alertMessage: String?
     var navigationNotice: String?
+    private(set) var blockedNavigation: BlockedBrowserNavigation?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var iconTask: Task<Void, Never>?
     @ObservationIgnored private var requestedURL: URL?
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var committedURL: URL?
+    @ObservationIgnored private var navigationSiteURL: URL?
+    @ObservationIgnored private var preservingPageAfterBlock = false
+    @ObservationIgnored private var pendingUserURL: URL?
+    @ObservationIgnored private var downloadGesture: (origin: URL, target: URL?, time: Date)?
     var hasPage: Bool { requestedURL != nil }
     var addressURL: URL? { showingHome ? nil : (isLoading ? requestedURL : url ?? requestedURL) }
 
@@ -43,11 +57,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     @ObservationIgnored private var pendingAsset: AVURLAsset?
     @ObservationIgnored private var fullscreenExitWaiter: CheckedContinuation<Void, Never>?
     private var nativeContext: NativeContext?
-    var hasVideoCandidate: Bool { !showingHome && detectedVideos.values.contains { $0.candidate.area > 0 } }
+    var hasVideoCandidate: Bool { !showingHome && !isLoading && detectedVideos.values.contains { $0.candidate.area > 0 } }
     var isPreparingNativePlayback: Bool { handoff.token != nil && nativeSession == nil }
 
-    init(store: BrowserStore, configuration: WKWebViewConfiguration = WKWebViewConfiguration()) {
+    init(store: BrowserStore, configuration: WKWebViewConfiguration = WKWebViewConfiguration(), downloads: BrowserDownloads = BrowserDownloads()) {
         self.store = store
+        self.downloads = downloads
         // A new window inherits WebKit's configuration, but owns its own bridge.
         configuration.userContentController = WKUserContentController()
         configuration.allowsInlineMediaPlayback = true
@@ -58,6 +73,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         alertMessage = store.loadError
         let bridge = WebVideoBridge(owner: self)
         configuration.userContentController.add(bridge, contentWorld: .defaultClient, name: "nagiVideo")
+        configuration.userContentController.add(bridge, contentWorld: .defaultClient, name: "nagiDownloadGesture")
+        configuration.userContentController.addUserScript(WKUserScript(source: BrowserDownloadPolicy.intentScript,
+            injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
+        configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.playerPhaseSource,
+            injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page))
         configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.source,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -92,6 +112,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         loadPage(url)
     }
     private func loadPage(_ url: URL) {
+        pendingUserURL = url
+        blockedNavigation = nil
         requestedURL = url
         loadFailed = false
         isLoading = true
@@ -103,13 +125,27 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
     func goBack() {
         if showingHome && hasPage { showingHome = false; updateMediaState(); onStateChanged?(self) }
-        else { webView.goBack() }
+        else {
+            pendingUserURL = webView.backForwardList.backItem?.url
+            webView.goBack()
+        }
     }
-    func goForward() { webView.goForward() }
+    func goForward() {
+        pendingUserURL = webView.backForwardList.forwardItem?.url
+        webView.goForward()
+    }
+    func toggleToolbars() {
+        guard !showingHome else { return }
+        toolbarsCollapsed.toggle()
+    }
     func goHome() {
+        downloadGesture = nil
         cancelPreparation()
         webView.stopLoading()
         showingHome = true
+        pendingUserURL = nil
+        blockedNavigation = nil
+        toolbarsCollapsed = false
         navigationNotice = nil
         updateMediaState()
         onStateChanged?(self)
@@ -122,6 +158,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func stop() { webView.stopLoading(); syncState() }
     func setActive(_ active: Bool) {
         self.active = active
+        if !active { downloadGesture = nil }
+        if !active { blockedNavigation = nil }
         if !active && nativeContext == nil { cancelPreparation() }
         updateMediaState()
     }
@@ -132,7 +170,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.setAllMediaPlaybackSuspended(suspended, completionHandler: nil)
     }
     private func syncState() {
-        url = webView.url
+        if preservingPageAfterBlock && webView.url == committedURL { preservingPageAfterBlock = false }
+        url = preservingPageAfterBlock ? committedURL : webView.url
         title = webView.title ?? ""
         progress = webView.estimatedProgress
         isLoading = webView.isLoading
@@ -142,39 +181,132 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let url = navigationAction.request.url else { return .cancel }
+        guard let destination = navigationAction.request.url else { return .cancel }
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-        guard BrowserNavigationPolicy.allows(url, isMainFrame: mainFrame, sourceURL: originURL(for: navigationAction.sourceFrame)) else {
-            if mainFrame && navigationAction.navigationType == .linkActivated {
-                navigationNotice = "暂不支持打开这类链接。"
-            }
+        guard BrowserNavigationPolicy.allows(destination, isMainFrame: mainFrame, sourceURL: originURL(for: navigationAction.sourceFrame)) else {
+            if mainFrame && navigationAction.navigationType == .linkActivated { navigationNotice = "暂不支持打开这类链接。" }
             return .cancel
         }
-        if navigationAction.shouldPerformDownload {
-            if mainFrame && navigationAction.navigationType == .linkActivated { navigationNotice = "暂不支持下载。" }
+        if BrowserDownloadPolicy.shouldStart(destination, declaredDownload: navigationAction.shouldPerformDownload,
+                                             linkActivated: navigationAction.navigationType == .linkActivated,
+                                             recentDownloadGesture: hasDownloadGesture(for: navigationAction)) {
+            downloadGesture = nil
+            startDownload(navigationAction.request)
             return .cancel
         }
-        if navigationAction.targetFrame?.isMainFrame == true { requestedURL = url }
+        if mainFrame && showingHome && pendingUserURL == nil { return .cancel }
+        let origin = pendingUserURL ?? navigationSiteURL ?? committedURL ?? originURL(for: navigationAction.sourceFrame)
+        if BrowserNavigationPolicy.requiresApproval(destination, from: origin, isMainFrame: mainFrame,
+                                                     isNewWindow: navigationAction.targetFrame == nil) {
+            blockNavigation(to: destination, interruptedMainFrame: mainFrame && navigationAction.targetFrame != nil)
+            return .cancel
+        }
+        if navigationAction.targetFrame?.isMainFrame == true {
+            preservingPageAfterBlock = false
+            requestedURL = destination
+        }
         return .allow
     }
+
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+        let response = navigationResponse.response
+        if navigationResponse.isForMainFrame,
+           BrowserDownloadPolicy.isAttachment(response) || response.mimeType?.lowercased() == "video/mp4" || !navigationResponse.canShowMIMEType {
+            guard BrowserDownloadPolicy.filename(response: response, suggestedFilename: response.suggestedFilename ?? "视频.mp4") != nil else {
+                navigationNotice = "目前仅支持下载 MP4 视频。"
+                return .cancel
+            }
+            guard active, !showingHome, nativeContext == nil, !downloads.isActive else {
+                navigationNotice = "请等待当前下载完成或先取消下载。"
+                return .cancel
+            }
+            return .download
+        }
+        if navigationResponse.isForMainFrame, let destination = navigationResponse.response.url,
+           BrowserNavigationPolicy.requiresApproval(destination, from: pendingUserURL ?? navigationSiteURL ?? committedURL,
+                                                     isMainFrame: true, isNewWindow: false) {
+            blockNavigation(to: destination, interruptedMainFrame: true)
+            return .cancel
+        }
         guard navigationResponse.canShowMIMEType else {
             if navigationResponse.isForMainFrame { navigationNotice = "无法在浏览器中打开这个文件。" }
             return .cancel
         }
         return .allow
     }
+
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard active, !showingHome, navigationAction.targetFrame == nil,
-              let url = navigationAction.request.url,
-              BrowserNavigationPolicy.allowsNewWindow(url,
-                isLinkActivated: navigationAction.navigationType == .linkActivated,
-                isDownload: navigationAction.shouldPerformDownload) else { return nil }
-        return onNewWindow?(configuration, url)
+        if navigationAction.targetFrame == nil, let destination = navigationAction.request.url {
+            if BrowserDownloadPolicy.shouldStart(destination, declaredDownload: navigationAction.shouldPerformDownload,
+                                                 linkActivated: navigationAction.navigationType == .linkActivated,
+                                                 recentDownloadGesture: hasDownloadGesture(for: navigationAction)) {
+                downloadGesture = nil
+                startDownload(navigationAction.request)
+            } else { blockNavigation(to: destination) }
+        }
+        return nil
     }
-    // WebKit will load the request returned from createWebViewWith, so do not load twice.
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        downloads.receive(download)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        downloads.receive(download)
+    }
+
+    private func startDownload(_ request: URLRequest) {
+        guard active, !showingHome, nativeContext == nil else { return }
+        if !downloads.start(request, in: webView) { navigationNotice = "请等待当前下载完成或先取消下载。" }
+    }
+
+    fileprivate func receiveDownloadGesture(_ message: WKScriptMessage) {
+        guard active, !showingHome, let body = message.body as? [String: Any],
+              let origin = originURL(for: message.frameInfo) else { return }
+        let target = (body["href"] as? String).flatMap(URL.init(string:)).flatMap { BrowserAddress.isBrowsableURL($0) ? $0 : nil }
+        downloadGesture = (origin, target, .now)
+    }
+
+    private func hasDownloadGesture(for action: WKNavigationAction) -> Bool {
+        guard let gesture = downloadGesture else { return false }
+        return Date.now.timeIntervalSince(gesture.time) < 2 && gesture.origin == originURL(for: action.sourceFrame) &&
+            (gesture.target == nil || gesture.target == action.request.url)
+    }
+
+    private func blockNavigation(to destination: URL, interruptedMainFrame: Bool = false) {
+        guard BrowserAddress.isBrowsableURL(destination) else { return }
+        if active && !showingHome && blockedNavigation == nil {
+            blockedNavigation = BlockedBrowserNavigation(url: destination)
+        }
+        if interruptedMainFrame {
+            preservingPageAfterBlock = true
+            requestedURL = committedURL ?? url
+            pendingUserURL = nil
+            loadFailed = false
+        }
+    }
+
+    func dismissBlockedNavigation(_ id: UUID) {
+        if blockedNavigation?.id == id { blockedNavigation = nil }
+    }
+
+    func openBlockedNavigation(_ id: UUID) {
+        guard active, !showingHome, nativeContext == nil,
+              let blocked = blockedNavigation, blocked.id == id else { return }
+        if blocked.url.pathExtension.lowercased() == "mp4" {
+            dismissBlockedNavigation(id)
+            startDownload(URLRequest(url: blocked.url))
+            return
+        }
+        guard let window = onNewWindow?(WKWebViewConfiguration(), blocked.url) else { return }
+        dismissBlockedNavigation(id)
+        window.load(URLRequest(url: blocked.url))
+    }
+
+    // A manually approved destination gets a fresh tab before its single initial load.
     func prepareNewWindow(url: URL) {
+        pendingUserURL = url
         requestedURL = url
         showingHome = false
         isLoading = true
@@ -183,6 +315,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func dispose() {
+        blockedNavigation = nil
+        pendingUserURL = nil
+        iconTask?.cancel()
         onStateChanged = nil
         onNewWindow = nil
         active = false
@@ -193,6 +328,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "nagiVideo", contentWorld: .defaultClient)
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "nagiDownloadGesture", contentWorld: .defaultClient)
         webView.configuration.userContentController.removeAllUserScripts()
         detectedVideos.removeAll()
         webView.loadHTMLString("", baseURL: nil)
@@ -208,7 +344,18 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         return components.url
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        iconTask?.cancel()
         loadFailed = false
+        cancelPreparation()
+        syncState()
+    }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        downloadGesture = nil
+        preservingPageAfterBlock = false
+        committedURL = webView.url
+        if let committedURL, BrowserAddress.isBrowsableURL(committedURL) { navigationSiteURL = committedURL }
+        pendingUserURL = nil
+        blockedNavigation = nil
         resetVideoDetection()
         syncState()
     }
@@ -218,7 +365,21 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         requestedURL = url
         do { try store.recordVisit(url: url, title: webView.title ?? "") }
         catch { alertMessage = "无法保存浏览器记录，请稍后重试。" }
+        refreshBookmarkIcon()
     }
+    func refreshBookmarkIcon() {
+        iconTask?.cancel()
+        guard !showingHome, !isLoading, let pageURL = webView.url,
+              let bookmark = store.bookmark(for: pageURL) else { return }
+        iconTask = Task { [weak self] in
+            guard let self else { return }
+            guard let values = try? await webView.callAsyncJavaScript(WebsiteIcon.discoveryScript,
+                    arguments: [:], in: nil, contentWorld: .defaultClient) as? [String],
+                  !Task.isCancelled, webView.url == pageURL else { return }
+            await store.updateIcon(bookmarkID: bookmark.id, candidates: values.compactMap(URL.init(string:)))
+        }
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         navigationFailed(error)
     }
@@ -229,96 +390,140 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     fileprivate func receiveVideoMessage(_ message: WKScriptMessage) {
         guard message.webView === webView, active, !showingHome, nativeContext == nil,
               message.frameInfo.securityOrigin.protocol == "https",
-              let data = try? JSONSerialization.data(withJSONObject: message.body), data.count < 16_384,
-              let candidate = try? JSONDecoder().decode(WebVideoCandidate.self, from: data),
-              !candidate.src.isEmpty else { return }
-        let key = candidate.documentID + "/" + candidate.elementID
-        if detectedVideos.count >= 64 && detectedVideos[key] == nil { return }
-        let video = DetectedVideo(candidate: candidate, frame: message.frameInfo)
-        detectedVideos[key] = video
+              let body = message.body as? [String: Any],
+              let document = body["documentID"] as? String, let element = body["elementID"] as? String else { return }
+        let key = document + "/" + element
+        if body["removed"] as? Bool == true { detectedVideos.removeValue(forKey: key); return }
+        guard let data = try? JSONSerialization.data(withJSONObject: body), data.count < 16_384,
+              let candidate = try? JSONDecoder().decode(WebVideoCandidate.self, from: data) else { return }
+        if candidate.src.isEmpty { detectedVideos.removeValue(forKey: key); return }
+        if detectedVideos.count >= 64 && detectedVideos[key] == nil {
+            guard candidate.userInitiated,
+                  let oldest = detectedVideos.min(by: { $0.value.candidate.interactionAt < $1.value.candidate.interactionAt })?.key else { return }
+            detectedVideos.removeValue(forKey: oldest)
+        }
+        detectedVideos[key] = DetectedVideo(candidate: candidate, frame: message.frameInfo)
     }
 
     func attemptNativePlayback() {
-        let choices = detectedVideos.values.filter { $0.candidate.area > 0 }.sorted {
-            if $0.candidate.paused != $1.candidate.paused { return !$0.candidate.paused }
-            return $0.candidate.area > $1.candidate.area
-        }
-        guard let video = choices.first else { return }
-        attemptNativePlayback(video)
-    }
-
-    private func attemptNativePlayback(_ video: DetectedVideo) {
-        guard active, !showingHome, nativeContext == nil,
-              let token = handoff.begin() else { return }
-        guard let url = video.candidate.nativeURL else {
-            failPreparation(token)
-            return
+        guard active, !showingHome, !isLoading, nativeContext == nil, let token = handoff.begin() else { return }
+        timeoutTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.failPreparation(token)
         }
         handoffTask = Task { [weak self] in
             guard let self else { return }
-            do {
-                let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
-                    webView.configuration.websiteDataStore.httpCookieStore.getAllCookies {
-                        continuation.resume(returning: $0)
-                    }
+            let fresh = await refreshCandidates()
+            guard handoff.token == token, active, !showingHome, !Task.isCancelled else { return }
+            detectedVideos = Dictionary(fresh.map { ($0.candidate.documentID + "/" + $0.candidate.elementID, $0) }, uniquingKeysWith: { _, new in new })
+            switch WebVideoSelection.select(fresh.map(\.candidate)) {
+            case .ready(let selected):
+                guard let video = fresh.first(where: { $0.candidate.id == selected.id }) else { failPreparation(token); return }
+                await prepareNativePlayback(video, token: token)
+            case .advertisement:
+                failPreparation(token, notice: "广告仍在播放，请在网页结束广告后再切换。")
+            case .waiting:
+                failPreparation(token, notice: "请等待视频准备好后再切换。")
+            case .uncertain:
+                failPreparation(token, notice: "请先在网页播放目标视频，确认正片后再切换。")
+            }
+        }
+    }
+
+    private func refreshCandidates() async -> [DetectedVideo] {
+        let frames = Dictionary(detectedVideos.values.map { ($0.candidate.documentID, $0.frame) }, uniquingKeysWith: { old, _ in old })
+        var fresh: [DetectedVideo] = []
+        for frame in frames.values {
+            guard !Task.isCancelled else { break }
+            _ = try? await webView.callAsyncJavaScript("globalThis.__nagiPlayerPhase?.refresh();", arguments: [:], in: frame, contentWorld: .page)
+            guard let body = try? await webView.callAsyncJavaScript("return globalThis.__nagiVideo?.snapshot() ?? [];", arguments: [:], in: frame, contentWorld: .defaultClient),
+                  let data = try? JSONSerialization.data(withJSONObject: body), data.count < 1_048_576,
+                  let candidates = try? JSONDecoder().decode([WebVideoCandidate].self, from: data) else { continue }
+            fresh.append(contentsOf: candidates.prefix(64).map { DetectedVideo(candidate: $0, frame: frame) })
+        }
+        return Array(fresh.sorted { $0.candidate.interactionAt > $1.candidate.interactionAt }.prefix(64))
+    }
+
+    private func prepareNativePlayback(_ video: DetectedVideo, token: UUID) async {
+        guard handoff.token == token else { return }
+        var pausedForHandoff = false
+        defer {
+            if pausedForHandoff && nativeContext == nil && active && !showingHome && (handoff.token == nil || handoff.token == token) {
+                webView.callAsyncJavaScript("globalThis.__nagiVideo?.resume(id);", arguments: ["id": video.candidate.elementID],
+                    in: video.frame, in: .defaultClient, completionHandler: nil)
+            }
+        }
+        guard let url = video.candidate.nativeURL else { failPreparation(token); return }
+        do {
+            let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
+                webView.configuration.websiteDataStore.httpCookieStore.getAllCookies {
+                    continuation.resume(returning: $0)
                 }
-                guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-                let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: video.candidate.applicableCookies(cookies, pageHost: video.frame.securityOrigin.host)])
-                pendingAsset = asset
-                timeoutTask = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                    guard let self, handoff.token == token else { return }
-                    asset.cancelLoading()
-                    failPreparation(token)
-                }
-                let (playable, duration, protected) = try await asset.load(.isPlayable, .duration, .hasProtectedContent)
-                guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-                guard playable, !protected, duration.seconds.isFinite, duration.seconds > 0,
-                      let fresh = try await videoState(video), fresh.id == video.candidate.id else {
-                    failPreparation(token)
-                    return
-                }
-                guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-                await withCheckedContinuation { continuation in
-                    webView.pauseAllMediaPlayback { continuation.resume() }
-                }
-                guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-                nativeContext = NativeContext(token: token, video: video, position: fresh.currentTime)
-                try await leaveWebFullscreen(video)
-                await withCheckedContinuation { continuation in
-                    webView.closeAllMediaPresentations { continuation.resume() }
-                }
-                guard handoff.token == token, !Task.isCancelled, active, !showingHome else {
+            }
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
+            let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: video.candidate.applicableCookies(cookies, pageHost: video.frame.securityOrigin.host)])
+            pendingAsset = asset
+            timeoutTask?.cancel()
+            timeoutTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                guard let self, handoff.token == token else { return }
+                asset.cancelLoading()
+                failPreparation(token)
+            }
+            let (playable, duration, protected) = try await asset.load(.isPlayable, .duration, .hasProtectedContent)
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
+            guard playable, !protected, duration.seconds.isFinite, duration.seconds > 0,
+                  let fresh = try await videoState(video), fresh.id == video.candidate.id,
+                  fresh.canAttemptNativePlayback, fresh.area > 0 else {
+                failPreparation(token)
+                return
+            }
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
+            pausedForHandoff = true
+            await withCheckedContinuation { continuation in
+                webView.pauseAllMediaPlayback { continuation.resume() }
+            }
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
+            guard let final = try await videoState(video), final.id == fresh.id, final.canAttemptNativePlayback else {
+                failPreparation(token); return
+            }
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
+            nativeContext = NativeContext(token: token, video: video, position: final.currentTime)
+            try await leaveWebFullscreen(video)
+            await withCheckedContinuation { continuation in
+                webView.closeAllMediaPresentations { continuation.resume() }
+            }
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else {
+                abandonPreparedContext(token)
+                return
+            }
+            if webView.fullscreenState != .notInFullscreen {
+                await withCheckedContinuation { fullscreenExitWaiter = $0 }
+            }
+            guard handoff.token == token, !Task.isCancelled, active, !showingHome else {
+                abandonPreparedContext(token)
+                return
+            }
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            pendingAsset = nil
+            updateMediaState()
+            let source = PlaybackSource(webURL: url, title: fresh.title.isEmpty ? title : fresh.title,
+                                        asset: asset, startPosition: fresh.currentTime)
+            nativeSession = WebPlaybackSession(id: token, source: source)
+        } catch {
+            if handoff.token == token {
+                if nativeContext?.token == token {
                     abandonPreparedContext(token)
-                    return
-                }
-                if webView.fullscreenState != .notInFullscreen {
-                    await withCheckedContinuation { fullscreenExitWaiter = $0 }
-                }
-                guard handoff.token == token, !Task.isCancelled, active, !showingHome else {
-                    abandonPreparedContext(token)
-                    return
-                }
-                timeoutTask?.cancel()
-                timeoutTask = nil
-                pendingAsset = nil
-                updateMediaState()
-                let source = PlaybackSource(webURL: url, title: fresh.title.isEmpty ? title : fresh.title,
-                                            asset: asset, startPosition: fresh.currentTime)
-                nativeSession = WebPlaybackSession(id: token, source: source)
-            } catch {
-                if handoff.token == token {
-                    if nativeContext?.token == token {
-                        abandonPreparedContext(token)
-                        if active && !showingHome { navigationNotice = "暂时无法切换播放器，请继续在网页播放。" }
-                    } else { failPreparation(token) }
-                }
+                    if active && !showingHome { navigationNotice = "暂时无法切换播放器，请继续在网页播放。" }
+                } else { failPreparation(token) }
             }
         }
     }
 
     private func videoState(_ video: DetectedVideo) async throws -> WebVideoCandidate? {
-        try await withCheckedThrowingContinuation { continuation in
+        _ = try? await webView.callAsyncJavaScript("globalThis.__nagiPlayerPhase?.refresh();", arguments: [:], in: video.frame, contentWorld: .page)
+        return try await withCheckedThrowingContinuation { continuation in
             webView.callAsyncJavaScript("return globalThis.__nagiVideo?.state(id) ?? null;",
                 arguments: ["id": video.candidate.elementID], in: video.frame, in: .defaultClient) { result in
                 switch result {
@@ -379,14 +584,14 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         if context.failed { navigationNotice = "已返回网页播放。" }
         webView.setAllMediaPlaybackSuspended(!active || showingHome) { [weak self] in
             guard let self, active, !showingHome, nativeContext == nil else { return }
-            webView.callAsyncJavaScript("return globalThis.__nagiVideo?.state(id)?.documentID === documentID ? globalThis.__nagiVideo.restore(id, time, resume) : false;",
+            webView.callAsyncJavaScript("return globalThis.__nagiVideo?.state(id)?.documentID === documentID ? globalThis.__nagiVideo.restore(id, time, resume, source) : false;",
                 arguments: ["id": context.video.candidate.elementID, "documentID": context.video.candidate.documentID,
-                            "time": context.position, "resume": context.failed],
+                            "time": context.position, "resume": context.failed, "source": context.video.candidate.src],
                 in: context.video.frame, in: .defaultClient, completionHandler: nil)
         }
     }
 
-    private func failPreparation(_ token: UUID) {
+    private func failPreparation(_ token: UUID, notice: String = "此视频暂不支持原生播放，可继续在网页中播放。") {
         guard handoff.finish(token) else { return }
         resumeFullscreenWaiter()
         if nativeContext?.token == token { nativeContext = nil; updateMediaState() }
@@ -394,7 +599,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         timeoutTask = nil
         pendingAsset?.cancelLoading()
         pendingAsset = nil
-        navigationNotice = "此视频暂不支持原生播放，可继续在网页中播放。"
+        navigationNotice = notice
     }
 
     private func cancelPreparation() {
@@ -416,6 +621,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func navigationFailed(_ error: Error) {
+        pendingUserURL = nil
         guard (error as NSError).code != NSURLErrorCancelled else { syncState(); return }
         loadFailed = true
         syncState()
@@ -427,6 +633,7 @@ private final class WebVideoBridge: NSObject, WKScriptMessageHandler {
     weak var owner: BrowserModel?
     init(owner: BrowserModel) { self.owner = owner }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        owner?.receiveVideoMessage(message)
+        if message.name == "nagiDownloadGesture" { owner?.receiveDownloadGesture(message) }
+        else { owner?.receiveVideoMessage(message) }
     }
 }

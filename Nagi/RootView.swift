@@ -19,7 +19,14 @@ struct RootView: View {
         }
         .toolbarBackground(NagiStyle.background, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
-        .onAppear { updateBrowserActivity() }
+        .onAppear {
+            let library = library
+            browser.downloads.onComplete = { [weak library] url, filename in
+                guard let library else { throw CocoaError(.userCancelled) }
+                try await library.importDownloadedVideo(from: url, filename: filename)
+            }
+            updateBrowserActivity()
+        }
         .task { await library.cleanupExpiredTrash() }
         .onChange(of: selection) { _, _ in updateBrowserActivity() }
         .onChange(of: scenePhase) { _, phase in

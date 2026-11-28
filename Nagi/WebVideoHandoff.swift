@@ -1,5 +1,25 @@
 import Foundation
 
+enum WebVideoPhase: String, Codable, Sendable {
+    case advertisement, content, unknown, awaitingContent
+}
+
+enum WebVideoSelection: Equatable {
+    case ready(WebVideoCandidate), advertisement, waiting, uncertain
+
+    static func select(_ candidates: [WebVideoCandidate]) -> Self {
+        let targets = candidates.filter { $0.area > 0 && !$0.src.isEmpty && $0.userInitiated && $0.interactionAt.isFinite && $0.interactionAt > 0 }
+        guard let latest = targets.map(\.interactionAt).max() else { return .uncertain }
+        let matches = targets.filter { $0.interactionAt == latest }
+        guard matches.count == 1, let target = matches.first else { return .uncertain }
+        switch target.phase {
+        case .content, .unknown: return .ready(target)
+        case .advertisement: return .advertisement
+        case .awaitingContent: return .waiting
+        }
+    }
+}
+
 struct WebVideoCandidate: Codable, Equatable, Sendable {
     let documentID: String
     let elementID: String
@@ -13,6 +33,9 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
     let userInitiated: Bool
     let event: String
     var fullscreen = false
+    var phase: WebVideoPhase = .unknown
+    var interactionAt = 0.0
+    var canAttemptNativePlayback: Bool { phase == .content || phase == .unknown }
     var id: String { documentID + "/" + elementID + "/" + src }
     var nativeURL: URL? {
         guard !protected, let url = URL(string: src), BrowserAddress.isBrowsableURL(url) else { return nil }

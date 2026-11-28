@@ -190,4 +190,10 @@ final class LibraryModel {
         if imported > 0 { notice = "已导入 \(imported) 个视频" }
         if failed > 0 { errorMessage = "\(failed) 个文件未能导入。请选择本地 MP4 文件，并检查设备空间。原文件不会被删除。" }
     }
+
+    func importDownloadedVideo(from url: URL, filename: String) async throws {
+        _ = try await store.importDownloadedVideo(from: url, filename: filename)
+        storageRevision += 1
+        await refresh()
+    }
 }

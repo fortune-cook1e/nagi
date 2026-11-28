@@ -7,6 +7,8 @@ import WebKit
 final class BrowserTabsModel {
     let store: BrowserStore
     let session: BrowserTabSession
+    let downloads = BrowserDownloads()
+    private(set) var newTabID: UUID?
     private(set) var pages: [UUID: BrowserModel] = [:]
     private(set) var previews: [UUID: UIImage] = [:]
     private(set) var showingOverview = false
@@ -15,6 +17,7 @@ final class BrowserTabsModel {
     @ObservationIgnored private var snapshotTokens: [UUID: UUID] = [:]
 
     var current: BrowserModel? { pages[session.selectedID] }
+    var canAddTab: Bool { session.tabs.count < 10 && current?.nativeSession == nil }
 
     init(store: BrowserStore = BrowserStore(), session: BrowserTabSession = BrowserTabSession()) {
         self.store = store
@@ -56,7 +59,7 @@ final class BrowserTabsModel {
         guard session.tabs.count < 10 else { notice = "标签页已满，请先关闭一个。"; return }
         capturePreview()
         current?.setActive(false)
-        _ = session.add()
+        newTabID = session.add()
         showingOverview = false
         prunePages()
         if active { ensureCurrent() }
@@ -93,7 +96,7 @@ final class BrowserTabsModel {
     }
 
     private func makePage(id: UUID, configuration: WKWebViewConfiguration = WKWebViewConfiguration()) -> BrowserModel {
-        let page = BrowserModel(store: store, configuration: configuration)
+        let page = BrowserModel(store: store, configuration: configuration, downloads: downloads)
         page.onStateChanged = { [weak self] page in
             guard let self, pages[id] === page else { return }
             session.update(id: id, url: page.addressURL, title: page.title)

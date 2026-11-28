@@ -1,8 +1,11 @@
 import Foundation
 
 enum BrowserNavigationPolicy {
-    static func allowsNewWindow(_ url: URL, isLinkActivated: Bool, isDownload: Bool) -> Bool {
-        isLinkActivated && !isDownload && BrowserAddress.isBrowsableURL(url)
+    static func requiresApproval(_ url: URL, from page: URL?, isMainFrame: Bool, isNewWindow: Bool) -> Bool {
+        guard BrowserAddress.isBrowsableURL(url) else { return false }
+        if isNewWindow { return true }
+        guard isMainFrame, let page, BrowserAddress.isBrowsableURL(page) else { return false }
+        return BookmarkDomain.site(for: url) != BookmarkDomain.site(for: page)
     }
 
     static func allows(_ url: URL, isMainFrame: Bool, sourceURL: URL?) -> Bool {

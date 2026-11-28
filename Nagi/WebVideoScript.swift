@@ -1,63 +1,194 @@
 import Foundation
 
 enum WebVideoScript {
+    // Read-only player integration in the page world. The isolated detector
+    // accepts a phase only when it describes this exact media source.
+    // https://videojs.github.io/videojs-contrib-ads/integrator/api.html
+    static let playerPhaseSource = #"""
+    (() => {
+      if (globalThis.__nagiPlayerPhase) return;
+      let timer;
+      function refresh() {
+        for (const video of [...document.querySelectorAll('video')].slice(0, 64)) {
+          const root = video.closest('.video-js');
+          let phase = 'unknown';
+          try {
+            const player = root?.id && globalThis.videojs?.getPlayer?.(root.id);
+            if (typeof player?.ads?.isInAdMode === 'function') {
+              phase = player.ads.isInAdMode() ? 'advertisement' : 'content';
+            }
+          } catch (_) {}
+          const source = video.currentSrc || video.src || '';
+          for (const [key, value] of [['data-nagi-player-phase', phase], ['data-nagi-phase-source', source]]) {
+            if (video.getAttribute(key) !== value) video.setAttribute(key, value);
+          }
+        }
+      }
+      function tick() {
+        clearTimeout(timer);
+        if (document.hidden) return;
+        refresh(); timer = setTimeout(tick, 500);
+      }
+      globalThis.__nagiPlayerPhase = {refresh};
+      document.addEventListener('visibilitychange', tick);
+      for (const name of ['loadstart', 'loadeddata', 'playing', 'adstart', 'adend', 'contentresumed'])
+        document.addEventListener(name, refresh, true);
+      tick();
+    })();
+    """#
+
     static let source = #"""
     (() => {
       if (globalThis.__nagiVideo) return;
       const documentID = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random();
       const videos = new Map(), identifiers = new WeakMap(), hooked = new WeakSet();
+      const interactions = new WeakMap(), adSources = new WeakMap();
       let counter = 0, scheduled = false;
       function idFor(video) {
         if (!identifiers.has(video)) identifiers.set(video, 'v' + (++counter));
         const id = identifiers.get(video); videos.set(id, video); return id;
+      }
+      function visible(element) {
+        if (!element) return false;
+        const rect = element.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0 || rect.right <= rect.left || rect.bottom <= rect.top) return false;
+        if (typeof getComputedStyle === 'function') {
+          const style = getComputedStyle(element);
+          if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+        }
+        return true;
       }
       function displaysFullscreen(video) {
         const element = document.fullscreenElement || document.webkitFullscreenElement;
         return !!(video.webkitDisplayingFullscreen || video.webkitPresentationMode === 'fullscreen' ||
                   (element && (element === video || element.contains?.(video))));
       }
-      function state(id, event = 'candidate', userInitiated = false) {
+      function declaredContent(source) {
+        function matches(value) {
+          if (typeof value !== 'string' || !value) return false;
+          try { return new URL(value, document.baseURI).href === source; } catch (_) { return false; }
+        }
+        if (matches(document.location?.href)) return true;
+        for (const meta of document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]')) {
+          if (matches(meta.getAttribute?.('content'))) return true;
+        }
+        let remaining = 128;
+        function visit(value, depth = 0) {
+          if (!value || typeof value !== 'object' || depth > 8 || --remaining < 0) return false;
+          if (Array.isArray(value)) return value.some(item => visit(item, depth + 1));
+          const type = value['@type'];
+          if ((type === 'VideoObject' || (Array.isArray(type) && type.includes('VideoObject'))) &&
+              (matches(value.contentUrl) || (Array.isArray(value.contentUrl) && value.contentUrl.some(matches)))) return true;
+          return Object.values(value).some(item => visit(item, depth + 1));
+        }
+        for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 16)) {
+          if (!script.textContent || script.textContent.length > 131072) continue;
+          try { if (visit(JSON.parse(script.textContent))) return true; } catch (_) {}
+        }
+        return false;
+      }
+      function playerRoot(video) {
+        return video.closest?.('.video-js,.jwplayer,.html5-video-player,.fluid_video_wrapper,[data-player]');
+      }
+      function phaseFor(video, source, area) {
+        const marker = video.closest?.('[data-ad-slot],[data-ad-unit],[data-ad-status="playing"],.vjs-ad-playing,.vjs-ad-loading,.vjs-ad-waiting,.jw-flag-ads,.ad-showing,.ima-ad-container,.fluid_ad_container');
+        const owner = playerRoot(video) || video;
+        const root = owner === video ? video.parentElement : owner;
+        const labels = root?.querySelectorAll?.('.vjs-ad-label,.jw-ad-label,[class*="skip-ad"],[class*="ad-skip"],[aria-label*="Skip ad" i]') || [];
+        const knownPhase = video.getAttribute?.('data-nagi-phase-source') === source ? video.getAttribute('data-nagi-player-phase') : 'unknown';
+        if (marker || knownPhase === 'advertisement' || [...labels].some(visible)) {
+          if (source && area > 0 && !video.paused && video.readyState >= 2 && video.played?.length > 0) {
+            let sources = adSources.get(owner);
+            if (!sources) { sources = new Set(); adSources.set(owner, sources); }
+            sources.add(source);
+          }
+          return 'advertisement';
+        }
+        // A disappearing Skip button is not evidence that the source changed.
+        if (!source || adSources.get(owner)?.has(source) || video.readyState < 2 || !(video.played?.length > 0)) return 'awaitingContent';
+        if (knownPhase === 'content' || declaredContent(source)) return 'content';
+        return 'unknown';
+      }
+      function state(id, event = 'candidate') {
         const video = videos.get(id);
         if (!video || !video.isConnected) return null;
         const rect = video.getBoundingClientRect();
         const width = Math.max(0, Math.min(rect.right, innerWidth) - Math.max(rect.left, 0));
         const height = Math.max(0, Math.min(rect.bottom, innerHeight) - Math.max(rect.top, 0));
-        return { documentID, elementID: id, src: video.currentSrc || video.src || '',
+        const source = video.currentSrc || video.src || '';
+        const root = playerRoot(video);
+        const unique = root && [...root.querySelectorAll('video')].filter(item => item.isConnected).length === 1;
+        const interactionAt = interactions.get(video) || (unique && interactions.get(root)) || 0;
+        const area = visible(video) ? width * height : 0;
+        return { documentID, elementID: id, src: source,
           title: document.title || '', currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
           duration: Number.isFinite(video.duration) ? video.duration : 0, paused: video.paused,
-          area: width * height, protected: !!video.mediaKeys, userInitiated, event,
+          area, protected: !!video.mediaKeys,
+          userInitiated: interactionAt > 0, interactionAt, phase: phaseFor(video, source, area), event,
           fullscreen: displaysFullscreen(video) };
       }
-      function emit(video, event = 'candidate', userInitiated = false) {
-        const value = state(idFor(video), event, userInitiated);
-        if (value && value.src) window.webkit.messageHandlers.nagiVideo.postMessage(value);
+      function emit(video, event = 'candidate') {
+        const value = state(idFor(video), event);
+        if (value) window.webkit.messageHandlers.nagiVideo.postMessage(value);
       }
-      function documentFullscreenChanged() {
-        for (const video of videos.values()) emit(video);
+      function interacted(event) {
+        if (!event.isTrusted || (event.type === 'keydown' && !['Enter', ' '].includes(event.key))) return;
+        const target = event.target;
+        let video = target?.tagName?.toLowerCase() === 'video' ? target : [...videos.values()].find(item => item === target);
+        if (!video) {
+          const root = target?.closest?.('.video-js,.jwplayer,.html5-video-player,.fluid_video_wrapper,[data-player]');
+          const matches = [...(root?.querySelectorAll('video') || [])].filter(item => item.isConnected);
+          if (matches.length === 1) video = matches[0];
+        }
+        // Custom controls often overlay the video without a framework-specific
+        // parent. Resolve an actual trusted touch only when one visible video
+        // occupies that point; never guess using autoplay or largest area.
+        if (!video && event.type !== 'keydown' && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+          const matches = [...document.querySelectorAll('video')].filter(item => {
+            if (!item.isConnected || !visible(item)) return false;
+            const rect = item.getBoundingClientRect();
+            return event.clientX >= rect.left && event.clientX <= rect.right &&
+                   event.clientY >= rect.top && event.clientY <= rect.bottom;
+          });
+          if (matches.length === 1) video = matches[0];
+        }
+        if (video) {
+          const time = Date.now(); interactions.set(video, time);
+          const root = playerRoot(video);
+          if (root && [...root.querySelectorAll('video')].filter(item => item.isConnected).length === 1) interactions.set(root, time);
+          emit(video);
+        }
       }
-      document.addEventListener('fullscreenchange', documentFullscreenChanged, true);
-      document.addEventListener('webkitfullscreenchange', documentFullscreenChanged, true);
+      document.addEventListener('pointerdown', interacted, true);
+      document.addEventListener('keydown', interacted, true);
+      function publish() { for (const video of videos.values()) emit(video); }
+      document.addEventListener('fullscreenchange', publish, true);
+      document.addEventListener('webkitfullscreenchange', publish, true);
       function scan() {
         scheduled = false;
-        for (const [id, video] of videos) if (!video.isConnected) { videos.delete(id); }
+        for (const [id, video] of videos) if (!video.isConnected) {
+          window.webkit.messageHandlers.nagiVideo.postMessage({documentID, elementID: id, removed: true});
+          videos.delete(id);
+        }
         for (const video of [...document.querySelectorAll('video')].slice(0, 64)) {
           idFor(video);
           if (!hooked.has(video)) {
             hooked.add(video);
-            for (const event of ['loadstart', 'loadedmetadata', 'durationchange', 'emptied', 'pause', 'play'])
-              video.addEventListener(event, () => emit(video));
-            for (const event of ['webkitbeginfullscreen', 'webkitendfullscreen', 'webkitpresentationmodechanged'])
+            for (const event of ['loadstart','loadedmetadata','loadeddata','durationchange','emptied','pause','play','playing','ended','webkitbeginfullscreen','webkitendfullscreen','webkitpresentationmodechanged'])
               video.addEventListener(event, () => emit(video));
           }
           emit(video);
         }
       }
-      const observer = new MutationObserver(() => {
-        if (!scheduled) { scheduled = true; setTimeout(scan, 100); }
-      });
-      observer.observe(document, { childList: true, subtree: true });
+      function schedule() { if (!scheduled) { scheduled = true; setTimeout(scan, 100); } }
+      document.addEventListener('scroll', schedule, true);
+      globalThis.addEventListener?.('resize', schedule);
+      const observer = new MutationObserver(schedule);
+      observer.observe(document, {childList: true, subtree: true, attributes: true,
+        attributeFilter: ['class','style','hidden','aria-hidden','data-ad-status','data-nagi-player-phase','data-nagi-phase-source']});
       globalThis.__nagiVideo = {
         state,
+        snapshot() { scan(); return [...videos.keys()].map(id => state(id)).filter(Boolean).sort((a,b) => b.interactionAt - a.interactionAt).slice(0,64); },
         async leaveFullscreen(id) {
           const video = videos.get(id);
           if (!video || !video.isConnected) return false;
@@ -65,12 +196,14 @@ enum WebVideoScript {
           else if (document.webkitFullscreenElement && document.webkitExitFullscreen) document.webkitExitFullscreen();
           return true;
         },
-        restore(id, time, resume) {
+        resume(id) {
           const video = videos.get(id);
-          if (!video || !video.isConnected) return false;
-          if (Number.isFinite(time) && time >= 0) {
-            try { video.currentTime = time; } catch (_) {}
-          }
+          if (video?.isConnected) video.play().catch(() => {});
+        },
+        restore(id, time, resume, expectedSource = null) {
+          const video = videos.get(id);
+          if (!video || !video.isConnected || (expectedSource && (video.currentSrc || video.src) !== expectedSource)) return false;
+          if (Number.isFinite(time) && time >= 0) { try { video.currentTime = time; } catch (_) {} }
           if (resume) video.play().catch(() => {});
           return true;
         }

@@ -3,16 +3,42 @@ import SwiftUI
 struct BrowserTabsView: View {
     let tabs: BrowserTabsModel
     let library: LibraryModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var cardScale: CGFloat = 1
+    @State private var cardRadius: CGFloat = 0
+    @State private var isAddingTab = false
+    @State private var addingAfterOverview = false
+    @State private var newTabTask: Task<Void, Never>?
+    @State private var tabTransitionID: UUID?
 
     var body: some View {
-        Group {
+        ZStack {
             if let page = tabs.current {
-                BrowserTabPage(browser: page, tabs: tabs, library: library)
+                BrowserTabPage(browser: page, tabs: tabs, library: library, onNewTab: requestNewTab)
                     .id(tabs.session.selectedID)
+                    .transition(reduceMotion ? .opacity : .identity)
             } else { NagiStyle.background }
         }
-        .fullScreenCover(isPresented: Binding(get: { tabs.showingOverview }, set: { if !$0 { tabs.dismissOverview() } })) {
-            BrowserTabsOverview(tabs: tabs)
+        .background(NagiStyle.background)
+        .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
+        .scaleEffect(cardScale)
+        .shadow(color: .black.opacity(isAddingTab ? 0.24 : 0), radius: 18, y: 8)
+        .background(NagiStyle.surface)
+        .allowsHitTesting(!isAddingTab)
+        .safeAreaInset(edge: .top, spacing: 0) { downloadStatus }
+        .onDisappear {
+            newTabTask?.cancel()
+            newTabTask = nil
+            tabTransitionID = nil
+            resetTabTransition()
+        }
+        .toolbar(tabs.current?.toolbarsCollapsed == true ? .hidden : .visible, for: .tabBar)
+        .fullScreenCover(isPresented: Binding(get: { tabs.showingOverview }, set: { if !$0 { tabs.dismissOverview() } }), onDismiss: {
+            guard addingAfterOverview else { return }
+            addingAfterOverview = false
+            animateNewTab(fromOverview: true)
+        }) {
+            BrowserTabsOverview(tabs: tabs, onNewTab: requestNewTab)
         }
         .alert("浏览器", isPresented: Binding(get: { !tabs.showingOverview && (tabs.notice != nil || tabs.session.errorMessage != nil) }, set: {
             if !$0 { tabs.notice = nil; tabs.session.errorMessage = nil }
@@ -20,15 +46,130 @@ struct BrowserTabsView: View {
             Button("知道了", role: .cancel) { tabs.notice = nil; tabs.session.errorMessage = nil }
         } message: { Text(tabs.notice ?? tabs.session.errorMessage ?? "") }
     }
+
+    private func requestNewTab() {
+        guard !isAddingTab, !addingAfterOverview else { return }
+        guard tabs.canAddTab else { tabs.add(); return }
+        if tabs.showingOverview {
+            // Start only after UIKit has finished dismissing the overview.
+            addingAfterOverview = true
+            tabs.dismissOverview()
+        } else { animateNewTab() }
+    }
+
+    private func animateNewTab(fromOverview: Bool = false) {
+        guard tabs.canAddTab else { tabs.add(); return }
+        if reduceMotion {
+            withAnimation(.easeOut(duration: 0.15)) { tabs.add() }
+            return
+        }
+        isAddingTab = true
+        let transitionID = UUID()
+        tabTransitionID = transitionID
+        newTabTask = Task { @MainActor in
+            do {
+                if fromOverview {
+                    cardScale = 0.86
+                    cardRadius = 26
+                } else {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        cardScale = 0.86
+                        cardRadius = 26
+                    }
+                    try await Task.sleep(for: .milliseconds(160))
+                }
+                try Task.checkCancellation()
+                // Replace the page while it is a card; do not slide or crossfade two live web views.
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { tabs.add() }
+                try await Task.sleep(for: .milliseconds(60))
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                    cardScale = 1
+                    cardRadius = 0
+                }
+                try await Task.sleep(for: .milliseconds(320))
+            } catch { }
+            guard tabTransitionID == transitionID else { return }
+            resetTabTransition()
+            tabTransitionID = nil
+            newTabTask = nil
+        }
+    }
+
+    private func resetTabTransition() {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            cardScale = 1
+            cardRadius = 0
+            isAddingTab = false
+        }
+    }
+
+    @ViewBuilder private var downloadStatus: some View {
+        if let status = tabs.downloads.status {
+            HStack(spacing: 12) {
+                Image(systemName: tabs.downloads.isActive ? "arrow.down.circle" : "info.circle")
+                    .font(.system(size: 20)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(status).font(.footnote).lineLimit(1)
+                    if tabs.downloads.isActive {
+                        if let progress = tabs.downloads.progress { ProgressView(value: progress).tint(.white) }
+                        else { ProgressView().controlSize(.small).tint(.white) }
+                        downloadMetrics
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if !tabs.downloads.isSaving {
+                    Button {
+                        if tabs.downloads.isActive { tabs.downloads.cancel() }
+                        else { tabs.downloads.dismissStatus() }
+                    } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                    .accessibilityLabel(tabs.downloads.isActive ? "取消下载" : "关闭下载提示")
+                }
+            }
+            .foregroundStyle(.white).padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 6)
+            .background(NagiStyle.surface)
+            .task(id: status) {
+                guard !tabs.downloads.isActive else { return }
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                tabs.downloads.dismissStatus()
+            }
+        }
+    }
+
+    private var downloadMetrics: some View {
+        let transfer = tabs.downloads.transfer
+        let sizeText = transfer.sizeText
+        let speedText = transfer.speedText
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                Text(sizeText).fixedSize()
+                Spacer(minLength: 0)
+                if !tabs.downloads.isSaving { Text(speedText).fixedSize() }
+                if let percentage = transfer.percentage { Text("\(percentage)%").fixedSize() }
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(sizeText)
+                HStack(spacing: 10) {
+                    if !tabs.downloads.isSaving { Text(speedText) }
+                    if let percentage = transfer.percentage { Text("\(percentage)%") }
+                }
+            }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(NagiStyle.secondary)
+    }
 }
 
 private struct BrowserTabPage: View {
     let browser: BrowserModel
     let tabs: BrowserTabsModel
     let library: LibraryModel
+    let onNewTab: () -> Void
 
     var body: some View {
-        BrowserView(browser: browser, tabCount: tabs.session.tabs.count, onShowTabs: tabs.showOverview)
+        BrowserView(browser: browser, tabCount: tabs.session.tabs.count, onNewTab: onNewTab, onShowTabs: tabs.showOverview)
             .fullScreenCover(item: Binding(get: { browser.nativeSession }, set: { browser.nativeSession = $0 }),
                              onDismiss: { browser.finishNativePlayback() }) { session in
                 PlaybackView(webSession: session, library: library) { position, failed in
@@ -40,6 +181,7 @@ private struct BrowserTabPage: View {
 
 private struct BrowserTabsOverview: View {
     let tabs: BrowserTabsModel
+    let onNewTab: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -57,7 +199,7 @@ private struct BrowserTabsOverview: View {
                 }
                 .padding(.horizontal, 20).padding(.bottom, 20)
             }
-            Button(action: tabs.add) {
+            Button(action: onNewTab) {
                 Image(systemName: "plus").font(.system(size: 26, weight: .medium))
                     .frame(width: 56, height: 56)
                     .foregroundStyle(NagiStyle.background)

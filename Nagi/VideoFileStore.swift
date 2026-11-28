@@ -301,6 +301,21 @@ actor VideoFileStore {
         }
     }
 
+    func importDownloadedVideo(from source: URL, filename: String) throws -> VideoFile {
+        guard filename == (filename as NSString).lastPathComponent,
+              !filename.hasPrefix("."), !filename.contains("\\"),
+              (filename as NSString).pathExtension.lowercased() == "mp4" else {
+            throw ImportError.unsupportedFile
+        }
+        _ = try Self.videoFile(at: source)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = Self.uniqueDestination(for: filename, in: directory)
+        // This is an app-owned completed download, not an external Files import.
+        // Publish with one move so large downloads do not leave a second copy.
+        try FileManager.default.moveItem(at: source, to: destination)
+        return try Self.videoFile(at: destination)
+    }
+
     func importVideo(from source: URL) throws -> VideoFile {
         guard source.isFileURL, source.pathExtension.lowercased() == "mp4" else {
             throw ImportError.unsupportedFile
