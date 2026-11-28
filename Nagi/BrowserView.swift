@@ -1,8 +1,8 @@
 import SwiftUI
 import WebKit
 
-private enum BrowserDestination: Hashable { case bookmarks, history }
-private enum BrowserMenuAction { case home, bookmark, shortcut, bookmarks, history }
+private enum BrowserDestination: Hashable { case bookmarks, history, settings }
+private enum BrowserMenuAction { case home, bookmark, shortcut, bookmarks, history, settings }
 
 struct BookmarkDraft: Identifiable {
     let id = UUID()
@@ -89,9 +89,21 @@ struct BrowserView: View {
                 }
             } message: { bookmark in Text(bookmark.title) }
             .navigationDestination(for: BrowserDestination.self) { destination in
-                BrowserCollectionView(store: browser.store, showingHistory: destination == .history) { url in
-                    path.removeAll()
-                    open(url)
+                Group {
+                    switch destination {
+                    case .bookmarks:
+                        BrowserCollectionView(store: browser.store, showingHistory: false) { url in
+                            path.removeAll()
+                            open(url)
+                        }
+                    case .history:
+                        BrowserCollectionView(store: browser.store, showingHistory: true) { url in
+                            path.removeAll()
+                            open(url)
+                        }
+                    case .settings:
+                        BrowserSettingsView(store: browser.store)
+                    }
                 }
                 .toolbar(.visible, for: .navigationBar)
             }
@@ -121,7 +133,7 @@ struct BrowserView: View {
         }
         .sheet(isPresented: $showingMenu, onDismiss: performMenuAction) {
             browserMenu
-                .presentationDetents([.height(210)])
+                .presentationDetents([.height(126)])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(NagiStyle.surface)
                 .preferredColorScheme(.dark)
@@ -311,7 +323,7 @@ struct BrowserView: View {
 
     private var browserMenu: some View {
         let hasCurrentPage = !browser.showingHome && browser.url != nil
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: 5), spacing: 0) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 6), spacing: 0) {
             menuButton("house", title: "主页", label: "回到主页", action: .home).disabled(!hasCurrentPage)
             menuButton(currentBookmark == nil ? "star" : "star.fill",
                        title: currentBookmark == nil ? "收藏网页" : "取消收藏",
@@ -323,8 +335,9 @@ struct BrowserView: View {
                 .disabled(!hasCurrentPage)
             menuButton("folder", label: "收藏夹", action: .bookmarks)
             menuButton("clock.arrow.circlepath", label: "历史记录", action: .history)
+            menuButton("gearshape", label: "设置", action: .settings)
         }
-        .padding(.horizontal, 12).padding(.top, 32)
+        .padding(.horizontal, 8).padding(.top, 20).padding(.bottom, 8)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
@@ -333,13 +346,13 @@ struct BrowserView: View {
             pendingMenuAction = action
             showingMenu = false
         } label: {
-            VStack(spacing: 14) {
-                Image(systemName: icon).font(.system(size: 23, weight: .regular))
-                    .frame(height: 28)
-                Text(title ?? label).font(.caption).multilineTextAlignment(.center)
+            VStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 22, weight: .regular))
+                    .frame(height: 26)
+                Text(title ?? label).font(.caption).minimumScaleFactor(0.85).multilineTextAlignment(.center)
                     .lineLimit(2).frame(height: 34, alignment: .top)
             }
-            .frame(maxWidth: .infinity, minHeight: 80)
+            .frame(maxWidth: .infinity, minHeight: 76)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -355,6 +368,7 @@ struct BrowserView: View {
         case .home: browser.goHome(); editingAddress = false
         case .bookmarks: path.append(.bookmarks)
         case .history: path.append(.history)
+        case .settings: path.append(.settings)
         case .bookmark:
             guard !browser.showingHome, let url = browser.url else { return }
             if let bookmark = browser.store.bookmark(for: url) {

@@ -84,10 +84,11 @@ struct WebVideoAnalysis: Identifiable {
     var savedIDs: Set<String> = []
     var message: String?
 
-    static func visibleVideos(_ candidates: [WebVideoCandidate]) -> [WebVideoCandidate] {
+    static func visibleVideos(_ candidates: [WebVideoCandidate], minimumDuration: Double = 10) -> [WebVideoCandidate] {
         var seen = Set<String>()
         return candidates.filter { candidate in
-            guard candidate.canAnalyze, !(candidate.duration.isFinite && candidate.duration > 0 && candidate.duration < 10) else { return false }
+            let tooShort = minimumDuration > 0 && candidate.duration.isFinite && candidate.duration > 0 && candidate.duration < minimumDuration
+            guard candidate.canAnalyze, !tooShort else { return false }
             // Only collapse a proven duplicate within the same player. Equal
             // titles or URLs in separate players are not sufficient evidence.
             let key = candidate.documentID + "/" + (candidate.playerID ?? candidate.elementID) + "/" + candidate.src

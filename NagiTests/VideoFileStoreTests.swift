@@ -954,6 +954,29 @@ final class VideoFileStoreTests: XCTestCase {
         let result = WebVideoAnalysis.visibleVideos([clip("short", duration: 9.99), clip("ten", duration: 10),
             clip("unknown", duration: 0), clip("long", duration: 100)])
         XCTAssertEqual(result.map(\.elementID), ["ten", "unknown", "long"])
+
+        let custom = WebVideoAnalysis.visibleVideos([clip("short", duration: 29.9), clip("thirty", duration: 30),
+            clip("unknown", duration: 0), clip("long", duration: 100)], minimumDuration: 30)
+        XCTAssertEqual(custom.map(\.elementID), ["thirty", "unknown", "long"])
+
+        let unfiltered = WebVideoAnalysis.visibleVideos([clip("short", duration: 2), clip("unknown", duration: 0)],
+            minimumDuration: 0)
+        XCTAssertEqual(unfiltered.map(\.elementID), ["short", "unknown"])
+    }
+
+    func testBrowserStorePersistsMinimumAnalysisDurationAcrossReload() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("library.json")
+
+        let store = BrowserStore(fileURL: file)
+        XCTAssertEqual(store.minimumAnalysisDurationSeconds, 10)
+
+        try store.setMinimumAnalysisDurationSeconds(45)
+        XCTAssertEqual(BrowserStore(fileURL: file).minimumAnalysisDurationSeconds, 45)
+
+        try store.setMinimumAnalysisDurationSeconds(-5)
+        XCTAssertEqual(BrowserStore(fileURL: file).minimumAnalysisDurationSeconds, 0)
     }
 
     func testNativeVideoSelectionUsesTheExplicitTargetAndRejectsKnownAds() {

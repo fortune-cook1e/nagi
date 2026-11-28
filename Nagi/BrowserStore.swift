@@ -32,11 +32,14 @@ final class BrowserStore {
         var bookmarks: [BrowserBookmark]
         var history: [BrowserHistoryEntry]
         var groupsBookmarksByDomain: Bool?
+        var minimumAnalysisDurationSeconds: Int?
     }
+    static let defaultMinimumAnalysisDurationSeconds = 10
     enum StoreError: Error { case invalidAddress, unreadableStore }
     private(set) var bookmarks: [BrowserBookmark] = []
     private(set) var history: [BrowserHistoryEntry] = []
     private(set) var groupsBookmarksByDomain = false
+    private(set) var minimumAnalysisDurationSeconds = defaultMinimumAnalysisDurationSeconds
     private(set) var expandedBookmarkDomains: Set<String> = []
     private(set) var loadError: String?
     private let fileURL: URL
@@ -70,6 +73,7 @@ final class BrowserStore {
                   saved.history.allSatisfy({ BrowserAddress.isWebURL($0.url) }) else { throw StoreError.invalidAddress }
             bookmarks = saved.bookmarks
             groupsBookmarksByDomain = saved.groupsBookmarksByDomain ?? false
+            minimumAnalysisDurationSeconds = max(0, saved.minimumAnalysisDurationSeconds ?? Self.defaultMinimumAnalysisDurationSeconds)
             history = Array(saved.history.prefix(100))
         } catch { loadError = "无法读取浏览器记录，原数据已保留。" }
     }
@@ -109,6 +113,10 @@ final class BrowserStore {
 
     func setBookmarkGrouping(_ enabled: Bool) throws {
         try persist(bookmarks: bookmarks, history: history, groupsBookmarksByDomain: enabled)
+    }
+
+    func setMinimumAnalysisDurationSeconds(_ seconds: Int) throws {
+        try persist(bookmarks: bookmarks, history: history, minimumAnalysisDurationSeconds: max(0, seconds))
     }
 
     func toggleBookmarkGroup(_ domain: String) {
@@ -179,14 +187,23 @@ final class BrowserStore {
         return text.isEmpty ? (url.host ?? url.absoluteString) : text
     }
 
-    private func persist(bookmarks: [BrowserBookmark], history: [BrowserHistoryEntry], groupsBookmarksByDomain: Bool? = nil) throws {
+    private func persist(bookmarks: [BrowserBookmark], history: [BrowserHistoryEntry],
+                         groupsBookmarksByDomain: Bool? = nil,
+                         minimumAnalysisDurationSeconds: Int? = nil) throws {
         guard loadError == nil else { throw StoreError.unreadableStore }
         let grouped = groupsBookmarksByDomain ?? self.groupsBookmarksByDomain
-        let data = try JSONEncoder().encode(Snapshot(bookmarks: bookmarks, history: history, groupsBookmarksByDomain: grouped))
+        let minimumDuration = max(0, minimumAnalysisDurationSeconds ?? self.minimumAnalysisDurationSeconds)
+        let data = try JSONEncoder().encode(Snapshot(
+            bookmarks: bookmarks,
+            history: history,
+            groupsBookmarksByDomain: grouped,
+            minimumAnalysisDurationSeconds: minimumDuration
+        ))
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: fileURL, options: .atomic)
         self.bookmarks = bookmarks
         self.history = history
         self.groupsBookmarksByDomain = grouped
+        self.minimumAnalysisDurationSeconds = minimumDuration
     }
 }

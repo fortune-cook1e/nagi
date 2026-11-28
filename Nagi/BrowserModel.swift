@@ -457,7 +457,10 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             let fresh = await refreshCandidates()
             guard !Task.isCancelled, analysisRequestID == requestID, videoAnalysis?.id == analysis.id else { return }
             detectedVideos = Dictionary(fresh.map { ($0.candidate.documentID + "/" + $0.candidate.elementID, $0) }, uniquingKeysWith: { _, new in new })
-            videoAnalysis?.videos = WebVideoAnalysis.visibleVideos(fresh.map(\.candidate))
+            videoAnalysis?.videos = WebVideoAnalysis.visibleVideos(
+                fresh.map(\.candidate),
+                minimumDuration: Double(store.minimumAnalysisDurationSeconds)
+            )
             videoAnalysis?.isScanning = false
             analysisRequestID = nil
         }
@@ -558,10 +561,12 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
                 return
             }
             guard handoff.token == token, !Task.isCancelled, active, !showingHome else { return }
-            guard duration.seconds >= 10 else {
-                failPreparation(token, notice: "此视频不足 10 秒，已过滤。")
+            let minimumDuration = self.store.minimumAnalysisDurationSeconds
+            guard minimumDuration <= 0 || duration.seconds >= Double(minimumDuration) else {
+                let notice = "此视频不足 \(minimumDuration) 秒，已过滤。"
+                failPreparation(token, notice: notice)
                 videoAnalysis?.videos.removeAll { $0.id == video.candidate.id }
-                videoAnalysis?.message = "此视频不足 10 秒，已过滤。"
+                videoAnalysis?.message = notice
                 return
             }
             if let store, let pageURL = videoAnalysis?.pageURL {
