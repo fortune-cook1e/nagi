@@ -4,6 +4,170 @@ import AVFoundation
 
 @MainActor
 final class OnlineVideoTests: XCTestCase {
+    func testOnlinePreparationRetriesTransientErrorsWithAFreshAsset() async throws {
+        let url = URL(string: "https://example.com/clip.m3u8")!
+        for code in [URLError.timedOut, .networkConnectionLost] {
+            var attempts: [AVURLAsset] = []
+            var delays = 0
+            let result = try await OnlinePlaybackPreparation.load(url: url, cookies: [],
+                loadMetadata: { asset in
+                    attempts.append(asset)
+                    if attempts.count == 1 {
+                        throw NSError(domain: AVFoundationErrorDomain, code: -11800,
+                            userInfo: [NSUnderlyingErrorKey: URLError(code)])
+                    }
+                    return (true, CMTime(seconds: 120, preferredTimescale: 600), false)
+                }, beforeRetry: { delays += 1 })
+            XCTAssertEqual(attempts.count, 2)
+            XCTAssertFalse(attempts[0] === attempts[1])
+            XCTAssertTrue(result.asset === attempts[1])
+            XCTAssertEqual(result.asset.url, url)
+            XCTAssertEqual(result.duration, 120)
+            XCTAssertEqual(delays, 1)
+        }
+    }
+
+    func testOnlinePreparationStopsAfterOneRetryAndPreservesTheFailure() async {
+        var attempts = 0
+        do {
+            _ = try await OnlinePlaybackPreparation.load(url: URL(string: "https://example.com/clip.m3u8")!, cookies: [],
+                loadMetadata: { _ in attempts += 1; throw URLError(.networkConnectionLost) }, beforeRetry: {})
+            XCTFail("A repeated network failure must still reach the existing failure UI")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost) }
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testOnlinePreparationDoesNotRetryPermissionFormatOrCancellationFailures() async {
+        for code in [URLError.userAuthenticationRequired, .noPermissionsToReadFile, .badServerResponse, .unsupportedURL, .cancelled] {
+            var attempts = 0
+            do {
+                _ = try await OnlinePlaybackPreparation.load(url: URL(string: "https://example.com/clip.m3u8")!, cookies: [],
+                    loadMetadata: { _ in attempts += 1; throw URLError(code) },
+                    beforeRetry: { XCTFail("This error must not trigger a retry") })
+                XCTFail("The original failure must be reported")
+            } catch { XCTAssertEqual((error as? URLError)?.code, code) }
+            XCTAssertEqual(attempts, 1)
+        }
+        for metadata in [(false, 120.0, false), (true, 120.0, true), (true, 0.0, false)] {
+            var attempts = 0
+            do {
+                _ = try await OnlinePlaybackPreparation.load(url: URL(string: "https://example.com/clip.m3u8")!, cookies: [],
+                    loadMetadata: { _ in
+                        attempts += 1
+                        return (metadata.0, CMTime(seconds: metadata.1, preferredTimescale: 600), metadata.2)
+                    }, beforeRetry: { XCTFail("Invalid/protected media must not trigger a retry") })
+                XCTFail("Invalid/protected media must be rejected")
+            } catch { XCTAssertEqual(attempts, 1) }
+        }
+    }
+
+    func testOnlinePreparationRejectsInvalidatedOrCancelledRetry() async {
+        var allowed = true
+        var attempts = 0
+        do {
+            _ = try await OnlinePlaybackPreparation.load(url: URL(string: "https://example.com/clip.m3u8")!, cookies: [],
+                canContinue: { allowed },
+                loadMetadata: { _ in attempts += 1; throw URLError(.timedOut) },
+                beforeRetry: { allowed = false })
+            XCTFail("An invalidated source/private session must not continue")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(attempts, 1)
+        do {
+            _ = try await OnlinePlaybackPreparation.load(url: URL(string: "https://example.com/clip.m3u8")!, cookies: [],
+                loadMetadata: { _ in throw URLError(.timedOut) },
+                beforeRetry: { throw CancellationError() })
+            XCTFail("Cancellation during the retry delay must propagate")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        do {
+            allowed = true
+            _ = try await OnlinePlaybackPreparation.load(url: URL(string: "https://example.com/clip.m3u8")!, cookies: [],
+                canContinue: { allowed }, loadMetadata: { _ in
+                    allowed = false
+                    return (true, CMTime(seconds: 120, preferredTimescale: 600), false)
+                }, beforeRetry: {})
+            XCTFail("A late successful result must not escape after invalidation")
+        } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
+    func testOnlinePreparationRecognizesItsOwnDeadlineAsATimeout() async throws {
+        var attempts = 0
+        let result = try await OnlinePlaybackPreparation.load(url: URL(string: "https://example.com/clip.m3u8")!, cookies: [],
+            timeout: .milliseconds(5), loadMetadata: { _ in
+                attempts += 1
+                if attempts == 1 {
+                    try await Task.sleep(for: .milliseconds(30))
+                    throw URLError(.cancelled)
+                }
+                return (true, CMTime(seconds: 120, preferredTimescale: 600), false)
+            }, beforeRetry: {})
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(result.duration, 120)
+    }
+
+    func testMissingOnlineCoverRepairsWithoutChangingSavedVideoState() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let video = try add(store)
+        let bytes = Data([1, 2, 3])
+        await store.repairCover(id: video.id, canAccess: { true }) { page in
+            XCTAssertEqual(page, video.pageURL)
+            return bytes
+        }
+        XCTAssertEqual(try Data(contentsOf: store.coverURL(video.id)), bytes)
+        var expected = video
+        expected.hasCover = true
+        XCTAssertEqual(OnlineVideoStore(root: root).item(video.id, unlocked: false), expected)
+        var repeated = false
+        await store.repairCover(id: video.id, canAccess: { true }) { _ in repeated = true; return bytes }
+        XCTAssertFalse(repeated)
+        try FileManager.default.removeItem(at: store.coverURL(video.id))
+        await store.repairCover(id: video.id, canAccess: { true }) { _ in bytes }
+        XCTAssertEqual(try Data(contentsOf: store.coverURL(video.id)), bytes)
+    }
+
+    func testLateCoverRepairCannotWriteAfterDeletionSourceChangeOrPrivateLock() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let video = try add(store)
+        await store.repairCover(id: video.id, canAccess: { true }) { _ in
+            try? store.trash(video.id, unlocked: false)
+            return Data([1])
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.coverURL(video.id).path))
+        try store.restore(video.id, unlocked: true)
+        await store.repairCover(id: video.id, canAccess: { true }) { _ in
+            try? store.update(video.id, pageURL: video.pageURL, mediaURL: URL(string: "https://example.com/new.mp4")!,
+                cookieHost: video.cookieHost, title: video.title, duration: video.duration, unlocked: false)
+            return Data([1])
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.coverURL(video.id).path))
+        try store.move(video.id, unlocked: false)
+        var allowed = true
+        await store.repairCover(id: video.id, canAccess: { allowed }) { _ in
+            allowed = false
+            return Data([1])
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.coverURL(video.id).path))
+        XCTAssertFalse(try XCTUnwrap(store.item(video.id, unlocked: true)).hasCover)
+    }
+
+    func testOnlineCoverUsesPageImageAndRejectsUnrelatedOrAmbiguousPosters() {
+        let page = URL(string: "https://example.com/watch/clip")!
+        let html = """
+        <meta content='https://example.com/watch/clip' property='og:url'>
+        <meta property="og:image" content="/cover.jpg?a=1&amp;b=2">
+        <video poster='/ad.jpg'></video>
+        """
+        XCTAssertEqual(OnlineVideoCover.posterURL(in: html, pageURL: page)?.absoluteString,
+                       "https://example.com/cover.jpg?a=1&b=2")
+        XCTAssertNil(OnlineVideoCover.posterURL(in: html.replacingOccurrences(of: "watch/clip", with: "watch/other"), pageURL: page))
+        XCTAssertNil(OnlineVideoCover.posterURL(in: "<video poster='/a.jpg'></video><video poster='/b.jpg'></video>", pageURL: page))
+        XCTAssertEqual(OnlineVideoCover.posterURL(in: "<video poster='/only.jpg'></video>", pageURL: page)?.path, "/only.jpg")
+        XCTAssertNil(OnlineVideoCover.posterURL(in: "<meta property='og:image' content='http://example.com/unsafe.jpg'>", pageURL: page))
+    }
+
     func testPrivateResumeTracksTheActiveVideoAfterMixedPlaylistSwitch() {
         let library = LibraryModel(directory: URL.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         let local = VideoFile(url: URL(fileURLWithPath: "/tmp/private-qa.mp4"), size: 1, modifiedAt: .now, isPrivate: true)

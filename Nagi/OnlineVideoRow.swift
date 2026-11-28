@@ -7,7 +7,7 @@ struct OnlineVideoRow: View {
     var loading = false
     var body: some View {
         HStack(spacing: 14) {
-            TimepointThumbnail(url: video.hasCover ? store.coverURL(video.id) : nil, width: 116, height: 74)
+            TimepointThumbnail(url: store.availableCoverURL(video), width: 116, height: 74)
                 .overlay(alignment: .bottomTrailing) {
                     Text(NagiStyle.timestamp(video.duration))
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -33,12 +33,20 @@ struct SwipeOnlineVideoRow: View {
     let video: OnlineVideo
     let library: LibraryModel
     var move: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @State private var confirmingDelete = false
     var body: some View {
         Button { library.playOnline(video.id) } label: {
             OnlineVideoRow(video: video, store: library.online, loading: library.loadingOnlineID == video.id)
         }
         .buttonStyle(.plain)
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            let generation = library.vault.generation
+            await library.online.repairCover(id: video.id, canAccess: {
+                !video.isPrivate || (library.vault.isUnlocked && library.vault.generation == generation)
+            })
+        }
         .accessibilityLabel("播放\(video.title)")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button { confirmingDelete = true } label: { Label("删除", systemImage: "trash") }.tint(.red)

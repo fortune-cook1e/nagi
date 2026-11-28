@@ -32,9 +32,36 @@ final class BrowserTabsModel {
 
     func openOnlineSource(_ video: OnlineVideo) {
         showingOverview = false
+        notice = nil
         setActive(true)
-        current?.open(video.pageURL)
-        current?.updatingOnlineVideoID = video.id
+        guard BrowserAddress.isBrowsableURL(video.pageURL) else {
+            notice = "无法打开来源网页，请检查链接后重试。"
+            return
+        }
+
+        capturePreview()
+        current?.setActive(false)
+        if session.tabs.count >= 10 {
+            guard let oldestBackgroundID = session.tabs.first(where: { $0.id != session.selectedID })?.id else {
+                notice = "无法为来源网页创建新标签。"
+                updateActivity()
+                return
+            }
+            removeTab(oldestBackgroundID)
+        }
+
+        guard let id = session.add(url: video.pageURL) else {
+            notice = "无法为来源网页创建新标签。"
+            updateActivity()
+            return
+        }
+        newTabID = id
+        let page = makePage(id: id)
+        page.updatingOnlineVideoID = video.id
+        pages[id] = page
+        page.setActive(true)
+        page.open(video.pageURL)
+        updateActivity()
     }
 
     func showOverview() {
@@ -76,13 +103,17 @@ final class BrowserTabsModel {
     func close(_ id: UUID) {
         guard current?.nativeSession == nil else { return }
         let wasLast = session.tabs.count == 1
+        removeTab(id)
+        if wasLast { showingOverview = false }
+        if active && !showingOverview { ensureCurrent() }
+        updateActivity()
+    }
+
+    private func removeTab(_ id: UUID) {
         session.close(id)
         snapshotTokens.removeValue(forKey: id)
         previews.removeValue(forKey: id)
         prunePages()
-        if wasLast { showingOverview = false }
-        if active && !showingOverview { ensureCurrent() }
-        updateActivity()
     }
 
     func handleMemoryWarning() {

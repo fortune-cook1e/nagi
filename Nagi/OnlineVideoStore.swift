@@ -27,6 +27,7 @@ struct OnlineVideo: Codable, Identifiable, Equatable, Sendable {
 final class OnlineVideoStore {
     private var records: [OnlineVideo] = []
     private var loadFailure: Error?
+    @ObservationIgnored private var repairingCovers: Set<UUID> = []
     private let root: URL
     var loadError: String? { loadFailure == nil ? nil : "无法读取在线收藏，原记录已保留。" }
 
@@ -127,8 +128,22 @@ final class OnlineVideoStore {
         return expired
     }
     func coverURL(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString + ".jpg") }
+    func availableCoverURL(_ video: OnlineVideo) -> URL? {
+        let url = coverURL(video.id)
+        return video.hasCover && FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+    func repairCover(id: UUID, canAccess: @MainActor () -> Bool,
+                     load: @MainActor (URL) async -> Data? = OnlineVideoCover.download) async {
+        guard canAccess(), let video = item(id, unlocked: true), availableCoverURL(video) == nil,
+              repairingCovers.insert(id).inserted else { return }
+        defer { repairingCovers.remove(id) }
+        guard let data = await load(video.pageURL), !Task.isCancelled, canAccess(),
+              let current = item(id, unlocked: true), current.pageURL == video.pageURL,
+              current.mediaURL == video.mediaURL, current.isPrivate == video.isPrivate else { return }
+        try? attachCover(data, id: id, unlocked: true)
+    }
     func attachCover(_ data: Data, id: UUID, unlocked: Bool) throws {
-        guard let video = item(id, unlocked: unlocked), !video.hasCover else { return }
+        guard let video = item(id, unlocked: unlocked), availableCoverURL(video) == nil else { return }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try data.write(to: coverURL(id), options: [.atomic, .completeFileProtection])
         do { try change(id, unlocked: unlocked) { $0.hasCover = true } }

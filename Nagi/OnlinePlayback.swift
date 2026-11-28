@@ -62,20 +62,16 @@ extension LibraryModel {
         }
         try Task.checkCancellation()
         let allowedCookies = WebVideoCandidate.applicableCookies(cookies, mediaURL: video.mediaURL, pageHost: video.cookieHost)
-        let asset = AVURLAsset(url: video.mediaURL, options: [AVURLAssetHTTPCookiesKey: allowedCookies])
-        let timeout = Task { @MainActor in
-            do { try await Task.sleep(for: .seconds(12)); asset.cancelLoading() } catch { }
-        }
-        defer { timeout.cancel() }
-        let (playable, duration, protected) = try await withTaskCancellationHandler {
-            try await asset.load(.isPlayable, .duration, .hasProtectedContent)
-        } onCancel: { asset.cancelLoading() }
-        try Task.checkCancellation()
-        guard playable, !protected, duration.seconds.isFinite, duration.seconds > 0,
-              let current = online.item(id, unlocked: vault.isUnlocked),
-              current.mediaURL == video.mediaURL, current.pageURL == video.pageURL, current.isPrivate == video.isPrivate,
-              !video.isPrivate || (vault.isUnlocked && vault.generation == generation) else { throw CocoaError(.fileReadUnknown) }
-        let start = video.position < duration.seconds - 0.5 ? video.position : 0
+        let prepared = try await OnlinePlaybackPreparation.load(url: video.mediaURL, cookies: allowedCookies,
+            canContinue: {
+                guard let current = self.online.item(id, unlocked: self.vault.isUnlocked) else { return false }
+                return current.mediaURL == video.mediaURL && current.pageURL == video.pageURL &&
+                    current.isPrivate == video.isPrivate &&
+                    (!video.isPrivate || (self.vault.isUnlocked && self.vault.generation == generation))
+            })
+        let asset = prepared.asset
+        let duration = prepared.duration
+        let start = video.position < duration - 0.5 ? video.position : 0
         return PlaybackSource(webURL: video.mediaURL, title: video.title, asset: asset, startPosition: start,
             pageURL: video.pageURL, cookieHost: video.cookieHost, savedVideoID: video.id,
             savedTimepointKey: video.timepointKey, isPrivate: video.isPrivate, qualities: video.qualities ?? [])
@@ -111,5 +107,63 @@ extension LibraryModel {
                   let data = UIImage(cgImage: image).jpegData(compressionQuality: 0.55) else { return }
             try online.attachCover(data, id: id, unlocked: vault.isUnlocked)
         } catch { /* A missing cover must not prevent saving or playing the video. */ }
+    }
+}
+
+/// Bounds network recovery while the caller owns source/access validity.
+@MainActor
+enum OnlinePlaybackPreparation {
+    static func load(url: URL, cookies: [HTTPCookie], canContinue: () -> Bool = { true },
+                     timeout: Duration = .seconds(12),
+                     loadMetadata: @MainActor (AVURLAsset) async throws -> (Bool, CMTime, Bool) = {
+                         try await $0.load(.isPlayable, .duration, .hasProtectedContent)
+                     },
+                     beforeRetry: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(400)) })
+        async throws -> (asset: AVURLAsset, duration: Double) {
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            guard canContinue() else { throw CancellationError() }
+            // A failed/cancelled AVURLAsset can retain its failure. Never reuse it for retry.
+            let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: cookies])
+            var timedOut = false
+            let deadline = Task { @MainActor in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                timedOut = true
+                asset.cancelLoading()
+            }
+            defer { deadline.cancel() }
+            do {
+                let (playable, duration, protected) = try await withTaskCancellationHandler {
+                    try await loadMetadata(asset)
+                } onCancel: { asset.cancelLoading() }
+                try Task.checkCancellation()
+                guard canContinue() else { throw CancellationError() }
+                if timedOut { throw URLError(.timedOut) }
+                guard playable, !protected, duration.seconds.isFinite, duration.seconds > 0 else { throw CocoaError(.fileReadUnknown) }
+                return (asset, duration.seconds)
+            } catch {
+                deadline.cancel()
+                asset.cancelLoading()
+                try Task.checkCancellation()
+                guard canContinue() else { throw CancellationError() }
+                // Deadline-triggered asset cancellation is a timeout, not a user cancellation.
+                let failure: Error = timedOut ? URLError(.timedOut) : error
+                guard attempt == 0, isTransient(failure) else { throw failure }
+                try await beforeRetry()
+            }
+        }
+        throw CocoaError(.fileReadUnknown)
+    }
+
+    private static func isTransient(_ error: Error) -> Bool {
+        var current: NSError? = error as NSError
+        for _ in 0..<8 {
+            guard let value = current else { return false }
+            if value.domain == NSURLErrorDomain {
+                return value.code == URLError.timedOut.rawValue || value.code == URLError.networkConnectionLost.rawValue
+            }
+            current = value.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
     }
 }
