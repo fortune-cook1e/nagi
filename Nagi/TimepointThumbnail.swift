@@ -72,6 +72,7 @@ struct TimepointThumbnail: View {
     let url: URL?
     var width: CGFloat = 88
     var height: CGFloat = 52
+    var cornerRadius: CGFloat = 7
     @State private var image: UIImage?
     var body: some View {
         ZStack {
@@ -80,7 +81,7 @@ struct TimepointThumbnail: View {
             else { Image(systemName: "photo").foregroundStyle(NagiStyle.secondary) }
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 7))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .accessibilityHidden(true)
         .task(id: url) {
             image = nil
@@ -90,5 +91,50 @@ struct TimepointThumbnail: View {
             image = data.flatMap { UIImage(data: $0) }
         }
         .onDisappear { image = nil }
+    }
+}
+
+struct TimepointMarkerPreviewCard: View {
+    let thumbnail: VideoTimepointMarkerImage
+    let unrepresentedPoints: [VideoTimepoint]
+    let onSelect: (VideoTimepoint) -> Void
+    let onSelectUnrepresented: ([VideoTimepoint]) -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Button {
+                onSelect(thumbnail.point)
+            } label: {
+                TimepointThumbnail(
+                    url: thumbnail.url,
+                    width: CGFloat(VideoTimepointMarkerPreviewLayout.thumbnailWidth),
+                    height: CGFloat(VideoTimepointMarkerPreviewLayout.thumbnailHeight),
+                    cornerRadius: 4
+                )
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.white.opacity(0.8), lineWidth: 0.6))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("跳转到 \(NagiStyle.timestamp(thumbnail.point.time))")
+
+            if !unrepresentedPoints.isEmpty {
+                Button {
+                    onSelectUnrepresented(unrepresentedPoints)
+                } label: {
+                    Text("+\(unrepresentedPoints.count)")
+                        .font(.system(size: 8, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3)
+                        .frame(height: 11)
+                        .background(.black.opacity(0.85), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.6), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("选择其他 \(unrepresentedPoints.count) 个时间点")
+            }
+        }
+        .frame(
+            width: CGFloat(VideoTimepointMarkerPreviewLayout.thumbnailWidth),
+            height: CGFloat(VideoTimepointMarkerPreviewLayout.thumbnailHeight)
+        )
     }
 }

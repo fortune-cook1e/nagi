@@ -19,6 +19,88 @@ enum VideoTimepointMarkers {
         }
         return result
     }
+
+    static func previews(
+        _ points: [VideoTimepoint],
+        duration: Double,
+        width: Double,
+        thumbnailURL: (VideoTimepoint) -> URL?
+    ) -> [VideoTimepointMarkerPreview] {
+        var candidates: [PreviewCandidate] = []
+        for group in groups(points, duration: duration, width: width) {
+            let available = group.compactMap { point in
+                thumbnailURL(point).map { VideoTimepointMarkerImage(point: point, url: $0) }
+            }
+            guard !available.isEmpty else { continue }
+            let center = group.reduce(0) { $0 + $1.time } / Double(group.count)
+            let centerX = VideoTimepointMarkerPreviewLayout.clampedCenter(
+                fraction: center / duration,
+                trackWidth: width
+            )
+            candidates.append(PreviewCandidate(points: group, thumbnails: available, center: center, centerX: centerX))
+        }
+
+        var clusters: [[PreviewCandidate]] = []
+        for candidate in candidates {
+            if let previous = clusters.last?.last,
+               candidate.centerX - previous.centerX < VideoTimepointMarkerPreviewLayout.clusterDistance {
+                clusters[clusters.count - 1].append(candidate)
+            } else {
+                clusters.append([candidate])
+            }
+        }
+
+        return clusters.compactMap { cluster in
+            let clusterPoints = cluster.flatMap(\.points)
+            let available = cluster.flatMap(\.thumbnails)
+            guard !available.isEmpty else { return nil }
+            let center = clusterPoints.reduce(0) { $0 + $1.time } / Double(clusterPoints.count)
+            guard let representative = available.min(by: {
+                abs($0.point.time - center) < abs($1.point.time - center)
+            }) else { return nil }
+            let unrepresented = clusterPoints.filter { $0.id != representative.point.id }
+            return VideoTimepointMarkerPreview(
+                id: representative.point.id,
+                fraction: center / duration,
+                thumbnail: representative,
+                unrepresentedPoints: unrepresented
+            )
+        }
+    }
+
+    private struct PreviewCandidate {
+        let points: [VideoTimepoint]
+        let thumbnails: [VideoTimepointMarkerImage]
+        let center: Double
+        let centerX: Double
+    }
+}
+
+struct VideoTimepointMarkerImage: Identifiable {
+    let point: VideoTimepoint
+    let url: URL
+    var id: UUID { point.id }
+}
+
+struct VideoTimepointMarkerPreview: Identifiable {
+    let id: UUID
+    let fraction: Double
+    let thumbnail: VideoTimepointMarkerImage
+    let unrepresentedPoints: [VideoTimepoint]
+}
+
+enum VideoTimepointMarkerPreviewLayout {
+    static let thumbnailWidth = 56.0
+    static let thumbnailHeight = 32.0
+    static let spacing = 3.0
+    static let clusterDistance = thumbnailWidth + spacing
+
+    static func clampedCenter(fraction: Double, trackWidth: Double) -> Double {
+        let halfWidth = thumbnailWidth / 2
+        let minX = halfWidth - 4
+        let maxX = max(minX, trackWidth + 4 - halfWidth)
+        return min(max(fraction * trackWidth, minX), maxX)
+    }
 }
 
 @MainActor
@@ -49,6 +131,12 @@ final class VideoTimepointStore {
     func thumbnailURL(point: VideoTimepoint, key: String, allowed: Bool) -> URL? {
         guard allowed, point.hasThumbnail == true else { return nil }
         return folder(key).appendingPathComponent(point.id.uuidString + ".jpg")
+    }
+
+    func existingThumbnailURL(point: VideoTimepoint, key: String, allowed: Bool) -> URL? {
+        guard let url = thumbnailURL(point: point, key: key, allowed: allowed),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
     }
 
     func attachThumbnail(_ data: Data, pointID: UUID, key: String) throws {

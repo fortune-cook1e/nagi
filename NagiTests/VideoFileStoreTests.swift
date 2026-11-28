@@ -85,6 +85,89 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertTrue(VideoTimepointMarkers.groups(points, duration: 0, width: 300).isEmpty)
     }
 
+    func testTimepointMarkerPreviewsCollapseMergedPointsToOneRepresentative() {
+        let points = (1...5).map { VideoTimepoint(time: Double($0)) } + [VideoTimepoint(time: 80)]
+        let urls = Dictionary(uniqueKeysWithValues: points.enumerated().map { index, point in
+            (point.id, URL(fileURLWithPath: "/\(index).jpg"))
+        })
+
+        let previews = VideoTimepointMarkers.previews(points, duration: 100, width: 300) { urls[$0.id] }
+
+        XCTAssertEqual(previews.count, 2)
+        XCTAssertEqual(previews[0].thumbnail.point, points[2])
+        XCTAssertEqual(previews[0].unrepresentedPoints, [points[0], points[1], points[3], points[4]])
+        XCTAssertEqual(previews[0].fraction, 0.03, accuracy: 0.0001)
+        XCTAssertEqual(previews[1].thumbnail.point, points[5])
+    }
+
+    func testTimepointMarkerPreviewsCollapsePhysicallyOverlappingMarkerGroups() {
+        let points = [VideoTimepoint(time: 10), VideoTimepoint(time: 18.5)]
+        let urls = Dictionary(uniqueKeysWithValues: points.enumerated().map { index, point in
+            (point.id, URL(fileURLWithPath: "/\(index).jpg"))
+        })
+
+        let previews = VideoTimepointMarkers.previews(points, duration: 100, width: 300) { urls[$0.id] }
+
+        XCTAssertEqual(previews.count, 1)
+        XCTAssertEqual(previews[0].thumbnail.point, points[0])
+        XCTAssertEqual(previews[0].unrepresentedPoints, [points[1]])
+    }
+
+    func testTimepointMarkerPreviewsCollapseAfterEdgeClamping() {
+        let points = [VideoTimepoint(time: 0), VideoTimepoint(time: 20)]
+        let urls = Dictionary(uniqueKeysWithValues: points.enumerated().map { index, point in
+            (point.id, URL(fileURLWithPath: "/\(index).jpg"))
+        })
+
+        let previews = VideoTimepointMarkers.previews(points, duration: 100, width: 300) { urls[$0.id] }
+
+        XCTAssertEqual(previews.count, 1)
+        XCTAssertEqual(previews[0].unrepresentedPoints.count, 1)
+    }
+
+    func testTimepointMarkerThumbnailRetainsPointForDirectSeeking() {
+        let points = (1...3).map { VideoTimepoint(time: Double($0)) }
+        let urls = Dictionary(uniqueKeysWithValues: points.enumerated().map { index, point in
+            (point.id, URL(fileURLWithPath: "/\(index).jpg"))
+        })
+
+        let previews = VideoTimepointMarkers.previews(points, duration: 100, width: 300) { urls[$0.id] }
+
+        XCTAssertEqual(previews.count, 1)
+        XCTAssertEqual(previews[0].thumbnail.point, points[1])
+        XCTAssertEqual(previews[0].unrepresentedPoints.map(\.id), [points[0].id, points[2].id])
+    }
+
+    func testTimepointMarkerPreviewsOmitUnavailableImagesAndGroups() {
+        let points = [VideoTimepoint(time: 1), VideoTimepoint(time: 2), VideoTimepoint(time: 3), VideoTimepoint(time: 80)]
+        let firstURL = URL(fileURLWithPath: "/first.jpg")
+        let thirdURL = URL(fileURLWithPath: "/third.jpg")
+
+        let previews = VideoTimepointMarkers.previews(points, duration: 100, width: 300) { point in
+            if point.id == points[0].id { firstURL }
+            else if point.id == points[2].id { thirdURL }
+            else { nil }
+        }
+
+        XCTAssertEqual(previews.count, 1)
+        XCTAssertEqual(previews[0].thumbnail.url, firstURL)
+        XCTAssertEqual(previews[0].unrepresentedPoints.map(\.id), [points[1].id, points[2].id])
+    }
+
+    func testTimepointMarkerPreviewRequiresAnExistingThumbnailFile() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VideoTimepointStore(root: root)
+        let inserted = try store.add(key: "video", time: 12, allowed: true).point
+        try store.attachThumbnail(Data([1, 2, 3]), pointID: inserted.id, key: "video")
+        let point = try XCTUnwrap(store.points(key: "video", allowed: true).first)
+
+        XCTAssertNotNil(store.existingThumbnailURL(point: point, key: "video", allowed: true))
+        let file = try XCTUnwrap(store.thumbnailURL(point: point, key: "video", allowed: true))
+        try FileManager.default.removeItem(at: file)
+        XCTAssertNil(store.existingThumbnailURL(point: point, key: "video", allowed: true))
+    }
+
     func testDownloadMetricsUseRecentBytesForSpeedAndKnownTotalForPercentage() {
         var transfer = BrowserDownloadTransfer()
         transfer.update(receivedBytes: 0, totalBytes: 1_000, at: 0)
@@ -2317,6 +2400,77 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(tabs.session.selectedID, firstID)
         XCTAssertNil(tabs.pages[secondID])
         tabs.setActive(false)
+    }
+
+    func testOpeningOnlineFavoriteSourceCreatesForegroundTabAndKeepsCurrentTab() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tabs = BrowserTabsModel(store: BrowserStore(fileURL: directory.appendingPathComponent("library.json")),
+                                    session: BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json")))
+        defer {
+            tabs.setActive(false)
+            for page in tabs.pages.values { page.dispose() }
+        }
+        tabs.setActive(true)
+        let originalID = tabs.session.selectedID
+        let originalPage = try XCTUnwrap(tabs.current)
+        let video = OnlineVideo(
+            id: UUID(), pageURL: URL(string: "https://example.com/watch")!,
+            mediaURL: URL(string: "https://cdn.example.com/video.mp4")!,
+            cookieHost: "example.com", title: "Test video", duration: 60, position: 0,
+            createdAt: .now, timepointKey: UUID().uuidString
+        )
+
+        tabs.openOnlineSource(video)
+        let firstSourceTabID = tabs.session.selectedID
+        XCTAssertNotEqual(firstSourceTabID, originalID)
+        XCTAssertEqual(tabs.session.tabs.count, 2)
+        XCTAssertEqual(tabs.current?.addressURL, video.pageURL)
+        XCTAssertEqual(tabs.current?.updatingOnlineVideoID, video.id)
+        XCTAssertTrue(tabs.pages[originalID] === originalPage)
+        XCTAssertTrue(originalPage.showingHome)
+
+        tabs.openOnlineSource(video)
+        XCTAssertEqual(tabs.session.tabs.count, 3)
+        XCTAssertNotEqual(tabs.session.selectedID, firstSourceTabID)
+        XCTAssertEqual(tabs.current?.addressURL, video.pageURL)
+        XCTAssertEqual(tabs.session.tabs.first(where: { $0.id == firstSourceTabID })?.url, video.pageURL)
+        XCTAssertNil(tabs.notice)
+    }
+
+    func testOpeningOnlineFavoriteSourceAtTabLimitEvictsOldestNoncurrentTab() throws {
+        let directory = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json"))
+        let tabs = BrowserTabsModel(store: BrowserStore(fileURL: directory.appendingPathComponent("library.json")),
+                                    session: session)
+        defer {
+            tabs.setActive(false)
+            for page in tabs.pages.values { page.dispose() }
+        }
+        tabs.setActive(true)
+        let oldestID = session.selectedID
+        for _ in 0..<9 { XCTAssertNotNil(session.add()) }
+        let originalIDs = session.tabs.map(\.id)
+        let currentID = session.selectedID
+        let video = OnlineVideo(
+            id: UUID(), pageURL: URL(string: "https://example.com/watch")!,
+            mediaURL: URL(string: "https://cdn.example.com/video.mp4")!,
+            cookieHost: "example.com", title: "Test video", duration: 60, position: 0,
+            createdAt: .now, timepointKey: UUID().uuidString
+        )
+
+        tabs.openOnlineSource(video)
+
+        let newTabID = try XCTUnwrap(tabs.newTabID)
+        XCTAssertEqual(session.tabs.count, 10)
+        XCTAssertEqual(session.tabs.map(\.id), Array(originalIDs.dropFirst()) + [newTabID])
+        XCTAssertFalse(session.tabs.contains { $0.id == oldestID })
+        XCTAssertTrue(session.tabs.contains { $0.id == currentID })
+        XCTAssertNotNil(tabs.pages[currentID])
+        XCTAssertEqual(session.selectedID, newTabID)
+        XCTAssertEqual(tabs.current?.addressURL, video.pageURL)
+        XCTAssertNil(tabs.notice)
     }
     #endif
 

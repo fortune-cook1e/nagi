@@ -18,6 +18,7 @@ struct PlaybackView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("playback.showTimepointThumbnails") private var showTimepointThumbnails = true
     @State private var playback: PlaybackModel
     private var updateOnlineID: UUID? = nil
     @State private var savedOnlineID: UUID?
@@ -109,6 +110,12 @@ struct PlaybackView: View {
     private var timepoints: [VideoTimepoint] {
         guard playback.isReady else { return [] }
         return library.timepoints.points(key: timepointKey, allowed: canAccessTimepoints).filter { $0.time <= playback.duration }
+    }
+    private func timepointMarkerPreviews(width: Double) -> [VideoTimepointMarkerPreview] {
+        guard showTimepointThumbnails, scenePhase == .active else { return [] }
+        return VideoTimepointMarkers.previews(timepoints, duration: playback.duration, width: width) { point in
+            library.timepoints.existingThumbnailURL(point: point, key: timepointKey, allowed: canAccessTimepoints)
+        }
     }
     private var showingList: Bool { menu == .playlist || menu == .timepoints }
     private func sidePanelWidth(for size: CGSize) -> CGFloat { min(360, size.width * 0.42) }
@@ -482,25 +489,44 @@ struct PlaybackView: View {
                     },
                     onSeek: { target in finishScrubbing(at: target) },
                     timepoints: timepoints,
-                    onSelectTimepoints: { points in
-                        if points.count == 1, let point = points.first { selectTimepoint(point) }
-                        else { timepointGroup = points.map(\.id); menu = .timepoints }
-                    }
+                    onSelectTimepoints: selectTimepoints
                 )
                 .frame(height: 28)
-                .overlay {
+                .overlay(alignment: .top) {
                     GeometryReader { geometry in
+                        let previews = timepointMarkerPreviews(width: Double(max(geometry.size.width - 12, 0)))
+                        ForEach(previews) { preview in
+                            let trackWidth = Double(max(geometry.size.width - 12, 0))
+                            let markerX = 6 + CGFloat(VideoTimepointMarkerPreviewLayout.clampedCenter(
+                                fraction: preview.fraction,
+                                trackWidth: trackWidth
+                            ))
+                            TimepointMarkerPreviewCard(
+                                thumbnail: preview.thumbnail,
+                                unrepresentedPoints: preview.unrepresentedPoints,
+                                onSelect: selectTimepoint,
+                                onSelectUnrepresented: showTimepointChoices
+                            )
+                            .position(
+                                x: markerX,
+                                y: 12
+                            )
+                        }
                         if scrubPreview.isVisible && scenePhase == .active {
                             let width = min(CGFloat(144), geometry.size.width)
                             let fraction = scrubPreview.targetTime / max(playback.duration, 1)
                             let thumbX = 6 + max(0, geometry.size.width - 12) * fraction
+                            let bubbleHeight = width * 9 / 16 + 26
+                            let bubbleY = 32 - bubbleHeight / 2 - (previews.isEmpty ? 6 : 40)
                             scrubPreviewBubble(width: width)
                                 .position(x: min(max(thumbX, width / 2), geometry.size.width - width / 2),
-                                          y: -(width * 9 / 16 + 26) / 2 - 6)
+                                          y: bubbleY)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    .frame(height: 60)
+                    .offset(y: -32)
                 }
                 .accessibilityLabel("播放进度")
                 HStack {
@@ -797,6 +823,20 @@ struct PlaybackView: View {
         showControls()
     }
 
+    private func selectTimepoints(_ points: [VideoTimepoint]) {
+        if points.count == 1, let point = points.first {
+            selectTimepoint(point)
+        } else {
+            showTimepointChoices(points)
+        }
+    }
+
+    private func showTimepointChoices(_ points: [VideoTimepoint]) {
+        guard !points.isEmpty else { return }
+        timepointGroup = points.map(\.id)
+        menu = .timepoints
+    }
+
     private func notifyTimepoint(_ text: String) {
         timepointNotice = text
         timepointNoticeRevision = UUID()
@@ -893,6 +933,11 @@ struct PlaybackView: View {
                         .disabled(!playback.isReady || playback.errorMessage != nil)
                         Divider()
                     }
+                    Toggle("时间点缩略图", isOn: $showTimepointThumbnails)
+                        .font(.subheadline)
+                        .tint(NagiStyle.accent)
+                        .padding(.vertical, 12)
+                    Divider()
                     Button { menu = .speed } label: {
                         HStack { Text("倍速"); Spacer(); Text(String(format: "%g×", playback.speed)) }
                             .padding(.vertical, 16).contentShape(Rectangle())
