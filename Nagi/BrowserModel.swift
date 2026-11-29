@@ -520,6 +520,21 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             videoAnalysis?.errors[id] = "视频来源已变化，请重新分析。"
             return
         }
+        if action == .unsave {
+            guard let mediaURL = video.candidate.nativeURL,
+                  let saved = store.matching(page: analysis.pageURL, media: mediaURL, unlocked: false) else {
+                videoAnalysis?.savedIDs.remove(id)
+                return
+            }
+            do {
+                try store.trash(saved.id, unlocked: false)
+                videoAnalysis?.savedIDs.remove(id)
+                videoAnalysis?.errors[id] = nil
+            } catch {
+                videoAnalysis?.errors[id] = "无法取消收藏，请重试。"
+            }
+            return
+        }
         guard let token = handoff.begin() else { return }
         videoAnalysis?.busyID = id
         videoAnalysis?.action = action

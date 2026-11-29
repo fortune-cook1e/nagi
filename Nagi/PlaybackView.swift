@@ -439,7 +439,6 @@ struct PlaybackView: View {
             Text(playback.source.title)
                 .font(.title3.weight(.medium)).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            timepointListButton
             if hasPlaylist { iconButton("list.bullet", label: "播放列表") { menu = .playlist } }
         }
         .padding(24)
@@ -449,13 +448,8 @@ struct PlaybackView: View {
         iconButton("ellipsis", label: "播放设置") { menu = .settings }
     }
 
-    private var timepointListButton: some View {
-        iconButton("bookmark.square", label: "查看时间点") { timepointGroup = nil; menu = .timepoints }
-            .disabled(!playback.isReady || !canAccessTimepoints)
-    }
-
     private func chrome(safeArea: EdgeInsets, width: CGFloat) -> some View {
-        let count: CGFloat = isWebPlayback ? 7 : 5
+        let count: CGFloat = isWebPlayback ? 6 : 5
         let controlWidth = min(44, max(32, (width - max(24, safeArea.leading) - max(24, safeArea.trailing) - 16) / count))
         return VStack(spacing: 0) {
             if landscape {
@@ -463,7 +457,6 @@ struct PlaybackView: View {
                     iconButton("chevron.left", label: returnLabel, action: close)
                     Text(playback.source.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 8)
-                    timepointListButton
                     if hasPlaylist { iconButton("list.bullet", label: "播放列表") { menu = .playlist } }
                     playerSettings
                 }
@@ -553,15 +546,6 @@ struct PlaybackView: View {
                     .disabled(!playback.isReady || playback.errorMessage != nil)
                     Spacer(minLength: 8)
                     HStack(spacing: 0) {
-                        if isWebPlayback && playback.source.pageURL != nil {
-                            iconButton(onlineRecord == nil ? "star" : "star.fill",
-                                       label: onlineRecord == nil ? "收藏视频" : "取消收藏视频", width: controlWidth) {
-                                toggleOnlineBookmark()
-                                showControls()
-                            }
-                            .foregroundStyle(onlineRecord == nil ? .white : NagiStyle.accent)
-                            .disabled(!playback.isReady || playback.errorMessage != nil)
-                        }
                         let saved = timepoints.contains { $0.time.rounded(.down) == playback.position.rounded(.down) }
                         iconButton(saved ? "bookmark.fill" : "bookmark", label: saved ? "当前时间点已收藏" : "收藏当前时间点", width: controlWidth, action: saveTimepoint)
                             .foregroundStyle(saved ? NagiStyle.accent : .white)
@@ -735,41 +719,20 @@ struct PlaybackView: View {
         }
     }
 
-    private func toggleOnlineBookmark() {
-        guard playback.isReady, playback.errorMessage == nil else { return }
-        if let video = onlineRecord {
-            do {
-                try library.online.trash(video.id, unlocked: library.vault.isUnlocked)
-                savedOnlineID = nil; coverRequest = nil
-                notifyTimepoint("已移入回收站")
-            } catch { notifyTimepoint("无法取消收藏，请重试。") }
-        } else { saveOnlineVideo(updating: false) }
-    }
-
-    private func saveOnlineVideo(updating: Bool) {
-        guard playback.isReady, playback.errorMessage == nil, let page = playback.source.pageURL else { return }
+    private func updateOnlineVideo() {
+        guard playback.isReady, playback.errorMessage == nil, let page = playback.source.pageURL,
+              let target = updateTarget else { return }
         do {
-            let id: UUID
-            if updating, let target = updateTarget {
-                try library.online.update(target.id, pageURL: page, mediaURL: playback.source.url,
-                    cookieHost: playback.source.cookieHost, title: playback.source.title,
-                    duration: playback.duration, unlocked: library.vault.isUnlocked, qualities: playback.source.qualities)
-                id = target.id
-                let resume = target.position < playback.duration - 0.5 ? target.position : 0
-                playback.seek(to: resume, resumeAfterSeek: playback.isPlaying || playback.player.rate > 0)
-                notifyTimepoint("已更新播放链接")
-            } else {
-                let result = try library.online.add(pageURL: page, mediaURL: playback.source.url,
-                    cookieHost: playback.source.cookieHost, title: playback.source.title,
-                    duration: playback.duration, position: playback.position, timepointKey: timepointKey, qualities: playback.source.qualities)
-                guard result.video.deletedAt == nil else { notifyTimepoint("此视频已在回收站中，可前往恢复。"); return }
-                id = result.video.id
-                notifyTimepoint(result.inserted ? "已收藏视频" : "已收藏")
-            }
-            savedOnlineID = id
-            coverRequest = OnlineCoverRequest(videoID: id, asset: playback.source.asset, time: playback.position)
+            try library.online.update(target.id, pageURL: page, mediaURL: playback.source.url,
+                cookieHost: playback.source.cookieHost, title: playback.source.title,
+                duration: playback.duration, unlocked: library.vault.isUnlocked, qualities: playback.source.qualities)
+            let resume = target.position < playback.duration - 0.5 ? target.position : 0
+            playback.seek(to: resume, resumeAfterSeek: playback.isPlaying || playback.player.rate > 0)
+            notifyTimepoint("已更新播放链接")
+            savedOnlineID = target.id
+            coverRequest = OnlineCoverRequest(videoID: target.id, asset: playback.source.asset, time: playback.position)
             menu = nil
-        } catch { notifyTimepoint("无法保存收藏，请重试。") }
+        } catch { notifyTimepoint("无法更新收藏，请重试。") }
     }
 
     private func timepointPanel() -> some View {
@@ -930,7 +893,7 @@ struct PlaybackView: View {
             if selected == .settings {
                 VStack(spacing: 0) {
                     if isWebPlayback && playback.source.pageURL != nil && updateTarget != nil {
-                        Button { saveOnlineVideo(updating: true) } label: {
+                        Button { updateOnlineVideo() } label: {
                             HStack { Image(systemName: "arrow.triangle.2.circlepath"); Spacer() }
                                 .frame(height: 44).contentShape(Rectangle())
                         }

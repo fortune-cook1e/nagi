@@ -2112,6 +2112,34 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertNil(browser.videoAnalysis)
     }
 
+    func testAnalysisCanCancelAnExistingFavoriteIntoTrashWithoutPlayingIt() async throws {
+        let browser = try await analysisFixture { _ in XCTFail("Cancelling a favorite must not load or play video metadata"); throw CancellationError() }
+        defer { browser.dispose() }
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root)
+        let analysis = try XCTUnwrap(browser.videoAnalysis)
+        let candidates = analysis.videos
+        let selected = try XCTUnwrap(candidates.first { $0.src.hasSuffix("b.mp4") })
+        let other = try XCTUnwrap(candidates.first { $0.id != selected.id })
+        let saved = try store.add(pageURL: analysis.pageURL, mediaURL: try XCTUnwrap(selected.nativeURL),
+            cookieHost: "example.test", title: selected.title, duration: 100, position: 37,
+            timepointKey: "selected-timepoints").video
+        let retained = try store.add(pageURL: analysis.pageURL, mediaURL: try XCTUnwrap(other.nativeURL),
+            cookieHost: "example.test", title: other.title, duration: 100, position: 12,
+            timepointKey: "other-timepoints").video
+        browser.videoAnalysis?.savedIDs.insert(selected.id)
+
+        browser.selectAnalyzedVideo(selected.id, action: .unsave, store: store)
+
+        XCTAssertFalse(browser.videoAnalysis?.savedIDs.contains(selected.id) == true)
+        XCTAssertEqual(Set(store.items(privateSpace: false, unlocked: false).map(\.id)), Set([retained.id]))
+        XCTAssertEqual(store.trashItems(unlocked: true).map(\.id), [saved.id])
+        XCTAssertNil(browser.videoAnalysis?.busyID)
+        XCTAssertNil(browser.nativeSession)
+        XCTAssertNil(browser.videoAnalysis?.errors[selected.id])
+    }
+
     func testAnalysisPresentsTheChosenVideoOnlyAfterTheSheetDismisses() async throws {
         var requests: [URL] = []
         let browser = try await analysisFixture { asset in

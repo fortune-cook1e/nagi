@@ -72,7 +72,7 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
 
 }
 
-enum WebVideoAction { case play, save, refresh }
+enum WebVideoAction { case play, save, unsave, refresh }
 
 struct WebVideoAnalysis: Identifiable {
     let id = UUID()

@@ -3,7 +3,7 @@
 For exact behavior and confirmation exceptions, use [product rules](product-rules.md).
 
 - **Consistent controls:** use consistent optical icon size, weight, touch targets and spacing within each toolbar. Check safe areas in portrait and landscape; no accidental gaps, clipping or panel overlap.
-- **Frequent actions within reach:** keep playback's frequent actions at the bottom: transport on the left, video/timepoint saving and fullscreen on the right; quality immediately left of fullscreen. Put speed/display settings in More. Use consistent swipe actions for comparable lists.
+- **Frequent actions within reach:** keep playback's frequent actions at the bottom: transport on the left, timepoint saving and fullscreen on the right; quality immediately left of fullscreen. Put speed/display settings in More. Use consistent swipe actions for comparable lists.
 - **Less text, clear meaning:** prefer recognizable icons with accessibility labels. Keep necessary labels for unfamiliar actions, errors and destructive choices; do not add redundant titles, unexplained counts or instructional filler.
 - **Stable interaction:** gestures preserve the controls' visibility contract. Release/cancellation clears temporary states. Taps must seek or act once, without an extra tap caused by animation or dismissal.
 - **Purposeful motion:** use spatial transitions for swipe actions, tabs and panels, not arbitrary fades. Do not flash an intermediate orientation/layout. Respect Reduce Motion and keep hit testing aligned with the visible controls.

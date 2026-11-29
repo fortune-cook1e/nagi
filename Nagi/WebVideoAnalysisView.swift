@@ -110,7 +110,8 @@ private struct WebVideoAnalysisRow: View {
                         actionButton(.refresh, icon: "arrow.clockwise", label: "选择\(video.title)刷新原收藏")
                     } else {
                         actionButton(.play, icon: "play.fill", label: "原生播放：\(video.title)")
-                        actionButton(.save, icon: saved ? "star.fill" : "star", label: saved ? "视频已收藏" : "收藏视频：\(video.title)")
+                        actionButton(saved ? .unsave : .save, icon: saved ? "star.fill" : "star",
+                                     label: saved ? "取消收藏视频：\(video.title)" : "收藏视频：\(video.title)")
                     }
                 }
             }
@@ -138,8 +139,9 @@ private struct WebVideoAnalysisRow: View {
             }
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .foregroundStyle(value == .save && saved ? NagiStyle.accent : .white)
-        .disabled(disabled || video.analysisRestriction != nil || (value == .save && saved))
+        .foregroundStyle(value == .unsave && saved ? NagiStyle.accent : .white)
+        .disabled(disabled || video.analysisRestriction != nil ||
+                  (value == .save && saved) || (value == .unsave && !saved))
         .opacity(video.analysisRestriction == nil ? 1 : 0.35)
         .accessibilityLabel(label)
     }
