@@ -28,6 +28,15 @@ struct BrowserView: View {
     var body: some View {
         NavigationStack(path: $path) {
             VStack(spacing: 0) {
+                if let title = browser.sourceRefreshTitle {
+                    HStack(spacing: 8) {
+                        Button { browser.onCancelSourceRefresh?() } label: {
+                            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                        }.accessibilityLabel("取消刷新并返回收藏")
+                        Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Spacer()
+                    }.padding(.horizontal, 12)
+                }
                 if !browser.showingHome {
                     addressBar
                     ProgressView(value: browser.progress)

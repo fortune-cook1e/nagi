@@ -36,8 +36,12 @@ struct SwipeOnlineVideoRow: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var confirmingDelete = false
     var body: some View {
-        Button { library.playOnline(video.id) } label: {
-            OnlineVideoRow(video: video, store: library.online, loading: library.loadingOnlineID == video.id)
+        Button {
+            guard library.refreshingOnlineID != video.id else { return }
+            library.cancelSourceRefresh(); library.playOnline(video.id)
+        } label: {
+            OnlineVideoRow(video: video, store: library.online, loading: library.loadingOnlineID == video.id || library.refreshingOnlineID == video.id)
+                .padding(.trailing, library.refreshingOnlineID == video.id ? 44 : 0)
         }
         .buttonStyle(.plain)
         .task(id: scenePhase) {
@@ -47,13 +51,21 @@ struct SwipeOnlineVideoRow: View {
                 !video.isPrivate || (library.vault.isUnlocked && library.vault.generation == generation)
             })
         }
+        .overlay(alignment: .trailing) {
+            if library.refreshingOnlineID == video.id {
+                Button { library.cancelSourceRefresh() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44).background(NagiStyle.background)
+                }.accessibilityLabel("取消刷新")
+            }
+        }
         .accessibilityLabel("播放\(video.title)")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button { confirmingDelete = true } label: { Label("删除", systemImage: "trash") }.tint(.red)
             Button(action: move) { Label(video.isPrivate ? "移出私密" : "设为私密", systemImage: video.isPrivate ? "lock.open" : "lock") }
                 .tint(NagiStyle.accent)
-            Button { library.sourceRequestID = video.id } label: { Label("源网页", systemImage: "safari") }
+            Button { library.requestSourceRefresh(video.id) } label: { Label("刷新", systemImage: "arrow.clockwise") }
                 .tint(NagiStyle.accent)
+                .disabled(library.refreshingOnlineID != nil)
         }
         .alert("移入回收站？", isPresented: $confirmingDelete) {
             Button("取消", role: .cancel) { }

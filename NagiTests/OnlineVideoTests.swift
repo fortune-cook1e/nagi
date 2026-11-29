@@ -1,9 +1,276 @@
 import XCTest
 import AVFoundation
+import WebKit
 @testable import Nagi
 
 @MainActor
 final class OnlineVideoTests: XCTestCase {
+    func testRefreshAutomaticallyUpdatesAndReturnsTheSavedPlaybackIdentity() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root.appendingPathComponent("online"))
+        let video = try add(store)
+        let tabs = BrowserTabsModel(store: BrowserStore(fileURL: root.appendingPathComponent("browser.json")),
+            session: BrowserTabSession(fileURL: root.appendingPathComponent("tabs.json")))
+        let ids = tabs.session.tabs.map(\.id)
+        let refresh = OnlineSourceRefresh()
+        var result: PlaybackSource?
+        refresh.start(OnlineSourceRefreshRequest(videoID: video.id, resumePlayback: true), video: video, store: store,
+            tabs: tabs, canAccess: { true }, onManual: { XCTFail("A proven valid source must complete automatically") },
+            onFinish: { source, _ in result = source }, makePage: { _ in
+                let page = BrowserModel(store: tabs.store, loadVideoMetadata: { _ in (true, CMTime(seconds: 120, preferredTimescale: 600), false) })
+                page.setActive(true)
+                return page
+            }, openPage: { page, url in
+                page.prepareNewWindow(url: url)
+                page.webView.frame = CGRect(x: 0, y: 0, width: 390, height: 650)
+                page.webView.configuration.userContentController.addUserScript(WKUserScript(source: """
+                Object.defineProperty(document.querySelector('video'), 'duration', {get:()=>120});
+                """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+                page.webView.loadHTMLString("""
+                <meta property="og:video" content="https://cdn.example.test/renewed.mp4">
+                <video preload="none" src="https://cdn.example.test/renewed.mp4" style="width:320px;height:180px"></video>
+                """, baseURL: url)
+            })
+        try await waitForRefreshCondition { result != nil }
+        let source = try XCTUnwrap(result)
+        XCTAssertEqual(source.savedVideoID, video.id)
+        XCTAssertEqual(source.savedTimepointKey, video.timepointKey)
+        XCTAssertEqual(source.startPosition, video.position)
+        XCTAssertEqual(source.url.absoluteString, "https://cdn.example.test/renewed.mp4")
+        XCTAssertNil(refresh.page)
+        XCTAssertNil(refresh.request)
+        XCTAssertEqual(tabs.session.tabs.map(\.id), ids, "Automatic refresh must not leave new tabs behind")
+        XCTAssertEqual(store.items(privateSpace: false, unlocked: false).count, 1)
+    }
+
+    private func waitForRefreshCondition(_ condition: () -> Bool) async throws {
+        for _ in 0..<150 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTFail("Refresh did not reach its expected state")
+        throw CancellationError()
+    }
+
+    func testRefreshFallbackAtTabLimitKeepsTheCurrentTabAndEvictsOnlyTheOldestBackgroundTab() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let session = BrowserTabSession(fileURL: root.appendingPathComponent("tabs.json"))
+        for _ in 0..<9 { _ = session.add() }
+        let old = session.tabs.map(\.id)
+        let selected = session.selectedID
+        let tabs = BrowserTabsModel(store: BrowserStore(fileURL: root.appendingPathComponent("browser.json")), session: session)
+        let page = tabs.makeSourceRefreshPage()
+        page.prepareNewWindow(url: URL(string: "https://example.com/watch")!)
+        let id = try XCTUnwrap(tabs.adoptSourceRefreshPage(page))
+        XCTAssertEqual(session.tabs.count, 10)
+        XCTAssertEqual(session.tabs.map(\.id), Array(old.dropFirst()) + [id])
+        XCTAssertTrue(session.tabs.contains { $0.id == selected })
+        XCTAssertTrue(tabs.current === page)
+        XCTAssertLessThanOrEqual(tabs.pages.count, 2)
+        tabs.discardSourceRefreshPage(id)
+        tabs.releaseSourceRefreshPage()
+        tabs.pages.values.forEach { $0.dispose() }
+    }
+
+    func testRefreshDeadlineHandsTheSamePageToABoundedBrowserTabThenCancelsCleanly() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root.appendingPathComponent("online"))
+        let video = try add(store)
+        let tabs = BrowserTabsModel(store: BrowserStore(fileURL: root.appendingPathComponent("browser.json")),
+            session: BrowserTabSession(fileURL: root.appendingPathComponent("tabs.json")))
+        tabs.setActive(true)
+        tabs.add(); tabs.add()
+        let existingIDs = Set(tabs.session.tabs.map(\.id))
+        let refresh = OnlineSourceRefresh()
+        var manual = false
+        var completed = false
+        refresh.start(OnlineSourceRefreshRequest(videoID: video.id, resumePlayback: false), video: video, store: store,
+            tabs: tabs, canAccess: { true }, onManual: { manual = true }, onFinish: { source, _ in
+                XCTAssertNil(source); completed = true
+            }, timeout: .milliseconds(20), openPage: { page, url in page.prepareNewWindow(url: url) })
+        let originalPage = try XCTUnwrap(refresh.automaticPage)
+        XCTAssertLessThanOrEqual(tabs.pages.count + 1, 2)
+        try await waitForRefreshCondition { manual }
+        XCTAssertTrue(tabs.current === originalPage)
+        XCTAssertTrue(existingIDs.isSubset(of: Set(tabs.session.tabs.map(\.id))))
+        XCTAssertLessThanOrEqual(tabs.pages.count, 2)
+        XCTAssertNil(refresh.automaticPage)
+        refresh.cancel()
+        XCTAssertTrue(completed)
+        XCTAssertEqual(Set(tabs.session.tabs.map(\.id)), existingIDs)
+        XCTAssertNil(originalPage.onRefreshSource)
+        XCTAssertEqual(store.item(video.id, unlocked: false), video)
+        tabs.pages.values.forEach { $0.dispose() }
+    }
+
+    func testRefreshCancellationRejectsLateCallbacksAndNeverOpensAWebTab() throws {
+        try withStore { store, root in
+            let video = try add(store)
+            let tabs = BrowserTabsModel(store: BrowserStore(fileURL: root.appendingPathComponent("browser.json")),
+                session: BrowserTabSession(fileURL: root.appendingPathComponent("tabs.json")))
+            tabs.setActive(true)
+            let ids = tabs.session.tabs.map(\.id)
+            let refresh = OnlineSourceRefresh()
+            var access = true
+            var completionCount = 0
+            refresh.start(OnlineSourceRefreshRequest(videoID: video.id, resumePlayback: true), video: video, store: store,
+                tabs: tabs, canAccess: { access }, onManual: { XCTFail("Cancelled work must not open the browser") },
+                onFinish: { source, _ in XCTAssertNil(source); completionCount += 1 },
+                openPage: { page, url in page.prepareNewWindow(url: url) })
+            let lateCommit = try XCTUnwrap(refresh.page?.onRefreshSource)
+            access = false
+            refresh.validateAccess()
+            let url = URL(string: "https://example.com/new.mp4")!
+            let source = PlaybackSource(webURL: url, title: "New", asset: AVURLAsset(url: url), startPosition: 0, pageURL: video.pageURL)
+            XCTAssertThrowsError(try lateCommit(source, 120))
+            XCTAssertEqual(completionCount, 1)
+            XCTAssertEqual(tabs.session.tabs.map(\.id), ids)
+            XCTAssertNil(refresh.page)
+            XCTAssertEqual(store.item(video.id, unlocked: false), video)
+            tabs.pages.values.forEach { $0.dispose() }
+        }
+    }
+
+    func testRefreshAnalysisCommitsWithoutNativePlaybackAndWaitsForManualSheetDismissal() async throws {
+        for automatic in [true, false] {
+            let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = OnlineVideoStore(root: root.appendingPathComponent("online"))
+            let video = try add(store)
+            let page = BrowserModel(store: BrowserStore(fileURL: root.appendingPathComponent("browser.json")),
+                loadVideoMetadata: { _ in (true, CMTime(seconds: 120, preferredTimescale: 600), false) })
+            defer { page.dispose() }
+            page.setActive(true)
+            page.sourceRefreshTitle = video.title
+            page.sourceRefreshIsAutomatic = automatic
+            let target = OnlineSourceRefreshTarget(video: video)
+            var committed = false
+            var finished = false
+            page.onRefreshSource = { source, duration in
+                _ = try target.commit(source: source, duration: duration, store: store, canAccess: { true })
+                committed = true
+            }
+            page.onRefreshFinished = { finished = true }
+            let destination = automatic ? video.pageURL : URL(string: "https://example.com/canonical-redirect")!
+            page.webView.frame = CGRect(x: 0, y: 0, width: 390, height: 650)
+            page.prepareNewWindow(url: destination)
+            page.webView.loadHTMLString("""
+            <html><head><meta property="og:video" content="https://cdn.example.test/fresh.mp4"></head>
+            <body><video preload="none" src="https://cdn.example.test/fresh.mp4" style="width:320px;height:180px"></video></body></html>
+            """, baseURL: destination)
+            try await waitForRefreshCondition { !page.isLoading && page.url != nil }
+            _ = try await page.webView.callAsyncJavaScript("Object.defineProperty(document.querySelector('video'), 'duration', {get:()=>120});", arguments: [:], in: nil, contentWorld: .defaultClient)
+            page.openVideoAnalysis()
+            try await waitForRefreshCondition { page.videoAnalysis?.isScanning == false }
+            let candidate = try XCTUnwrap(page.videoAnalysis?.videos.first)
+            XCTAssertTrue(candidate.declaredMainSource == true)
+            if automatic { XCTAssertEqual(page.automaticRefreshCandidate(for: target)?.id, candidate.id) }
+            page.selectAnalyzedVideo(candidate.id, action: .refresh, store: store)
+            try await waitForRefreshCondition { committed }
+            XCTAssertNil(page.nativeSession)
+            if !automatic {
+                XCTAssertFalse(finished)
+                page.videoAnalysisDidDismiss()
+            }
+            XCTAssertTrue(finished)
+            let updated = try XCTUnwrap(store.item(video.id, unlocked: false))
+            XCTAssertEqual(updated.mediaURL.absoluteString, "https://cdn.example.test/fresh.mp4")
+            XCTAssertEqual(updated.pageURL, destination)
+            XCTAssertEqual(updated.position, video.position)
+            XCTAssertEqual(store.items(privateSpace: false, unlocked: false).count, 1)
+        }
+    }
+
+    private func refreshCandidate(_ suffix: String = "new", primary: Bool = true) -> WebVideoCandidate {
+        var candidate = WebVideoCandidate(documentID: "doc", elementID: suffix,
+            src: "https://cdn.example.com/\(suffix).mp4", title: "Clip", currentTime: 0, duration: 120,
+            paused: true, area: 100, protected: false, userInitiated: false, event: "candidate")
+        candidate.analysisPhase = .content
+        candidate.declaredMainSource = primary
+        return candidate
+    }
+
+    func testRefreshAutomaticallySelectsOnlyOneProvenMainVideoOnTheOriginalPage() throws {
+        try withStore { store, _ in
+            let original = try add(store)
+            let target = OnlineSourceRefreshTarget(video: original)
+            let main = refreshCandidate()
+            var ad = refreshCandidate("ad")
+            ad.analysisPhase = .advertisement
+            XCTAssertEqual(target.automaticCandidate(in: [ad, main], pageURL: original.pageURL)?.id, main.id)
+            XCTAssertNil(target.automaticCandidate(in: [refreshCandidate(primary: false)], pageURL: original.pageURL))
+            XCTAssertNil(target.automaticCandidate(in: [main, refreshCandidate("other")], pageURL: original.pageURL))
+            XCTAssertNil(target.automaticCandidate(in: [main, refreshCandidate("unproven", primary: false)], pageURL: original.pageURL))
+            XCTAssertNil(target.automaticCandidate(in: [main], pageURL: URL(string: "https://example.com/another")!))
+            var differentClip = main
+            differentClip.duration = 500
+            XCTAssertNil(target.automaticCandidate(in: [differentClip], pageURL: original.pageURL))
+        }
+    }
+
+    func testRefreshUpdatesTheOriginalFavoriteWithoutLosingItsSavedState() throws {
+        try withStore { store, root in
+            let original = try add(store)
+            try store.attachCover(Data([1, 2, 3]), id: original.id, unlocked: false)
+            try store.move(original.id, unlocked: false)
+            let before = try XCTUnwrap(store.item(original.id, unlocked: true))
+            let target = OnlineSourceRefreshTarget(video: before)
+            let url = URL(string: "https://cdn.example.com/new.mp4?signature=new")!
+            let page = URL(string: "https://example.com/canonical-watch")!
+            let source = PlaybackSource(webURL: url, title: "Fresh title", asset: AVURLAsset(url: url), startPosition: 0,
+                pageURL: page, cookieHost: "example.com", qualities: [WebVideoQuality(url: url, height: 720)])
+            let updated = try target.commit(source: source, duration: 121, store: store, canAccess: { true })
+            XCTAssertEqual(updated.id, before.id)
+            XCTAssertEqual(updated.position, before.position)
+            XCTAssertEqual(updated.createdAt, before.createdAt)
+            XCTAssertEqual(updated.timepointKey, before.timepointKey)
+            XCTAssertTrue(updated.isPrivate)
+            XCTAssertTrue(updated.hasCover)
+            XCTAssertEqual(updated.mediaURL, url)
+            XCTAssertEqual(updated.pageURL, page)
+            XCTAssertEqual(try Data(contentsOf: store.coverURL(updated.id)), Data([1, 2, 3]))
+            XCTAssertEqual(OnlineVideoStore(root: root).items(privateSpace: true, unlocked: true).count, 1)
+        }
+    }
+
+    func testRefreshCannotCommitAfterAccessLossSourceChangeOrRemoval() throws {
+        try withStore { store, _ in
+            let original = try add(store)
+            let target = OnlineSourceRefreshTarget(video: original)
+            let url = URL(string: "https://cdn.example.com/new.mp4")!
+            let source = PlaybackSource(webURL: url, title: "New", asset: AVURLAsset(url: url), startPosition: 0, pageURL: original.pageURL)
+            XCTAssertThrowsError(try target.commit(source: source, duration: 120, store: store, canAccess: { false }))
+            XCTAssertEqual(store.item(original.id, unlocked: true), original)
+            try store.move(original.id, unlocked: false)
+            XCTAssertThrowsError(try target.commit(source: source, duration: 120, store: store, canAccess: { true }))
+            try store.move(original.id, unlocked: true)
+            try store.update(original.id, pageURL: original.pageURL, mediaURL: URL(string: "https://cdn.example.com/other.mp4")!,
+                cookieHost: original.cookieHost, title: original.title, duration: 120, unlocked: false)
+            XCTAssertThrowsError(try target.commit(source: source, duration: 120, store: store, canAccess: { true }))
+            try store.trash(original.id, unlocked: false)
+            XCTAssertThrowsError(try target.commit(source: source, duration: 120, store: store, canAccess: { true }))
+            XCTAssertEqual(store.trashItems(unlocked: true).count, 1)
+        }
+    }
+
+    func testRefreshConflictLeavesBothFavoritesUntouched() throws {
+        try withStore { store, _ in
+            let original = try add(store)
+            let other = try add(store, suffix: "other")
+            let source = PlaybackSource(webURL: other.mediaURL, title: other.title, asset: AVURLAsset(url: other.mediaURL),
+                startPosition: 0, pageURL: other.pageURL)
+            XCTAssertThrowsError(try OnlineSourceRefreshTarget(video: original).commit(source: source, duration: 120,
+                store: store, canAccess: { true })) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists)
+            }
+            XCTAssertEqual(store.item(original.id, unlocked: false), original)
+            XCTAssertEqual(store.item(other.id, unlocked: false), other)
+        }
+    }
+
     func testOnlinePreparationRetriesTransientErrorsWithAFreshAsset() async throws {
         let url = URL(string: "https://example.com/clip.m3u8")!
         for code in [URLError.timedOut, .networkConnectionLost] {

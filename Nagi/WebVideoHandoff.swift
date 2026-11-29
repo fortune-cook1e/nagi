@@ -37,6 +37,7 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
     var interactionAt = 0.0
     var analysisPhase: WebVideoPhase?
     var poster: String?
+    var declaredMainSource: Bool?
     var playerID: String?
     var qualities: [WebVideoQuality]?
     var canAnalyze: Bool { !src.isEmpty && [.content, .unknown].contains(analysisPhase ?? phase) }
@@ -71,7 +72,7 @@ struct WebVideoCandidate: Codable, Equatable, Sendable {
 
 }
 
-enum WebVideoAction { case play, save }
+enum WebVideoAction { case play, save, refresh }
 
 struct WebVideoAnalysis: Identifiable {
     let id = UUID()

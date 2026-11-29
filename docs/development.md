@@ -8,7 +8,7 @@
 | Per-page browser/media discovery | `BrowserModel`, `WebVideoScript`, `WebVideoHandoff` |
 | Tab lifetime and metadata | `BrowserTabsModel`, `BrowserTabSession` |
 | Webpage bookmarks/history/icons | `BrowserStore`, `WebsiteIcon` |
-| Online records and on-demand playback | `OnlineVideoStore`, `OnlinePlayback` |
+| Online records and on-demand playback | `OnlineVideoStore`, `OnlinePlayback`, `OnlineSourceRefresh` |
 | Playback, qualities and timepoints | `PlaybackModel`, `PlaybackQuality`, `PlaybackTimepoints`, `TimepointThumbnail` |
 
 - Keep UI presentation, state ownership and persistence responsibilities distinct. Use existing owners before adding layers. Xcode synchronizes source folders; do not manually add ordinary source files to `project.pbxproj`.

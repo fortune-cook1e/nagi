@@ -336,10 +336,10 @@ struct PlaybackView: View {
         }
         .alert("暂时无法播放", isPresented: Binding(get: { playlistFailureID != nil }, set: { if !$0 { playlistFailureID = nil } })) {
             if let id = playlistFailureID {
-                Button("打开来源网页") { playlistFailureID = nil; library.sourceRequestID = id; close() }
+                Button("刷新") { playlistFailureID = nil; library.requestSourceRefresh(id, resumePlayback: true); close() }
             }
             Button("取消", role: .cancel) { playlistFailureID = nil }
-        } message: { Text("收藏记录仍然保留，可以打开来源网页后更新链接。") }
+        } message: { Text("收藏记录仍然保留，可以刷新播放来源。") }
         .overlay {
             if scenePhase != .active && playback.source.isPrivate {
                 Color.black.ignoresSafeArea().overlay(Image(systemName: "lock.fill").font(.largeTitle))
@@ -855,9 +855,9 @@ struct PlaybackView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 8)
                 if let video = onlineRecord {
-                    Button("前往来源网页") {
+                    Button("刷新") {
                         menu = nil
-                        library.sourceRequestID = video.id
+                        library.requestSourceRefresh(video.id)
                         close()
                     }
                     .font(.subheadline)

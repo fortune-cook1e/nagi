@@ -8,7 +8,7 @@ struct WebVideoAnalysisView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("网页视频").font(.headline)
+                Text(browser.sourceRefreshTitle == nil ? "网页视频" : "刷新来源").font(.headline)
                 if let count = browser.videoAnalysis?.videos.count, count > 0 {
                     Text("\(count)").font(.subheadline.monospacedDigit()).foregroundStyle(NagiStyle.secondary)
                 }
@@ -44,7 +44,7 @@ struct WebVideoAnalysisView: View {
                         LazyVStack(spacing: 18) {
                             ForEach(analysis.videos, id: \.id) { video in
                                 WebVideoAnalysisRow(video: video, pageURL: analysis.pageURL,
-                                    saved: isSaved(video, analysis: analysis),
+                                    saved: isSaved(video, analysis: analysis), refreshing: browser.sourceRefreshTitle != nil,
                                     action: analysis.busyID == video.id ? analysis.action : nil,
                                     disabled: analysis.busyID != nil,
                                     error: analysis.errors[video.id]) { action, cover in
@@ -72,6 +72,7 @@ private struct WebVideoAnalysisRow: View {
     let video: WebVideoCandidate
     let pageURL: URL
     let saved: Bool
+    let refreshing: Bool
     let action: WebVideoAction?
     let disabled: Bool
     let error: String?
@@ -105,8 +106,12 @@ private struct WebVideoAnalysisRow: View {
                         .font(.caption2).foregroundStyle(NagiStyle.secondary).lineLimit(1)
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 0) {
-                    actionButton(.play, icon: "play.fill", label: "原生播放：\(video.title)")
-                    actionButton(.save, icon: saved ? "star.fill" : "star", label: saved ? "视频已收藏" : "收藏视频：\(video.title)")
+                    if refreshing {
+                        actionButton(.refresh, icon: "arrow.clockwise", label: "选择\(video.title)刷新原收藏")
+                    } else {
+                        actionButton(.play, icon: "play.fill", label: "原生播放：\(video.title)")
+                        actionButton(.save, icon: saved ? "star.fill" : "star", label: saved ? "视频已收藏" : "收藏视频：\(video.title)")
+                    }
                 }
             }
             if let reason = error ?? video.analysisRestriction {

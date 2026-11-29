@@ -2023,13 +2023,15 @@ final class VideoFileStoreTests: XCTestCase {
         try await waitForWebCondition { !webView.isLoading && webView.url != nil }
         _ = try await webView.callAsyncJavaScript("globalThis.__nagiPlayerPhase.refresh();", arguments: [:], in: nil, contentWorld: .page)
         let result = try await webView.callAsyncJavaScript("""
-        return globalThis.__nagiVideo.snapshot().map(v=>({src:v.src, qualities:v.qualities ?? []}));
+        return globalThis.__nagiVideo.snapshot().map(v=>({src:v.src, qualities:v.qualities ?? [], primary:v.declaredMainSource ?? false}));
         """, arguments: [:], in: nil, contentWorld: .defaultClient) as? [[String: Any]]
         let main = result?.first { ($0["src"] as? String)?.contains("240.mp4") == true }
         let options = main?["qualities"] as? [[String: Any]] ?? []
         XCTAssertEqual(Set(options.compactMap { $0["height"] as? Int }), [240, 480, 720])
         let ad = result?.first { ($0["src"] as? String)?.contains("ad.mp4") == true }
         XCTAssertTrue((ad?["qualities"] as? [[String: Any]] ?? []).isEmpty, "Ads must never borrow the main video's quality family")
+        XCTAssertEqual(main?["primary"] as? Bool, true)
+        XCTAssertEqual(ad?["primary"] as? Bool, false, "An ad must never acquire the main video's refresh identity")
     }
 
     func testWebKitAnalysisFindsUnplayedSourceWithoutStartingTheVideo() async throws {

@@ -81,8 +81,20 @@ enum WebVideoScript {
           let phaseSource = source || video.querySelector('source[src]')?.src || configured;
           try { phaseSource = phaseSource ? new URL(phaseSource, document.baseURI).href : ''; } catch (_) { phaseSource = ''; }
           const qualities = qualitiesFor(video, player, phaseSource);
+          let declaredMain = false;
+          function sameSource(value) {
+            try { return typeof value === 'string' && new URL(value, document.baseURI).href === phaseSource; } catch (_) { return false; }
+          }
+          try {
+            const sources = player?.EPvideo?.getSettings?.()?.sources;
+            if (Array.isArray(sources)) declaredMain = sources.slice(0,24).some(value => sameSource(value?.src));
+            if (typeof stream_data !== 'undefined' && stream_data && typeof stream_data === 'object') {
+              declaredMain ||= Object.values(stream_data).slice(0,24).some(values =>
+                (Array.isArray(values) ? values : [values]).slice(0,4).some(value => sameSource(typeof value === 'string' ? value : value?.src)));
+            }
+          } catch (_) {}
           for (const [key, value] of [['data-nagi-player-phase', phase], ['data-nagi-phase-source', phaseSource],
-                                     ['data-nagi-configured-source', configured],
+                                     ['data-nagi-configured-source', configured], ['data-nagi-main-source', declaredMain ? phaseSource : ''],
                                      ['data-nagi-quality-source', phaseSource], ['data-nagi-qualities', JSON.stringify(qualities)]]) {
             if (video.getAttribute(key) !== value) video.setAttribute(key, value);
           }
@@ -152,6 +164,12 @@ enum WebVideoScript {
         }
         return false;
       }
+      function declaredPrimary(source) {
+        for (const meta of document.querySelectorAll('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"]')) {
+          try { if (new URL(meta.getAttribute?.('content'), document.baseURI).href === source) return true; } catch (_) {}
+        }
+        return false;
+      }
       function playerRoot(video) {
         return video.closest?.('.video-js,.jwplayer,.html5-video-player,.fluid_video_wrapper,[data-player]');
       }
@@ -178,7 +196,7 @@ enum WebVideoScript {
         // A disappearing Skip button is not evidence that the source changed.
         if (!source || adSources.get(owner)?.has(source)) return 'awaitingContent';
         if (!analysis && (video.readyState < 2 || !(video.played?.length > 0))) return 'awaitingContent';
-        if (knownPhase === 'content' || declaredContent(source)) return 'content';
+        if (knownPhase === 'content' || declaredContent(source) || video.getAttribute?.('data-nagi-main-source') === source) return 'content';
         return 'unknown';
       }
       function state(id, event = 'candidate') {
@@ -198,7 +216,7 @@ enum WebVideoScript {
           try { const value = JSON.parse(video.getAttribute('data-nagi-qualities') || '[]'); if (Array.isArray(value)) qualities = value.slice(0,12); } catch (_) {}
         }
         return { documentID, elementID: id, src: source, playerID: root ? playerIdentifiers.get(root) : null,
-          qualities,
+          qualities, declaredMainSource: (declaredPrimary(source) || video.getAttribute?.('data-nagi-main-source') === source) || null,
           title: video.getAttribute?.('aria-label') || video.title || document.title || '',
           poster: video.poster || null, analysisPhase: phaseFor(video, source, area, true),
           currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,

@@ -53,6 +53,13 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
     var nativeSession: WebPlaybackSession?
     var updatingOnlineVideoID: UUID?
+    var sourceRefreshTitle: String?
+    var sourceRefreshIsAutomatic = false { didSet { updateMediaState() } }
+    var recordsHistory = true
+    @ObservationIgnored var onRefreshSource: ((PlaybackSource, Double) throws -> Void)?
+    @ObservationIgnored var onRefreshFinished: (() -> Void)?
+    @ObservationIgnored var onCancelSourceRefresh: (() -> Void)?
+    @ObservationIgnored private var refreshCompletionPending = false
     private var detectedVideos: [String: DetectedVideo] = [:]
     @ObservationIgnored private var detectedFrames: [String: WKFrameInfo] = [:]
     private(set) var videoAnalysis: WebVideoAnalysis?
@@ -182,7 +189,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func updateMediaState() {
-        let suspended = !active || showingHome || nativeContext != nil
+        let suspended = !active || showingHome || nativeContext != nil || sourceRefreshIsAutomatic
         if suspended { webView.pauseAllMediaPlayback(completionHandler: nil) }
         webView.setAllMediaPlaybackSuspended(suspended, completionHandler: nil)
     }
@@ -377,12 +384,14 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         pendingUserURL = nil
         blockedNavigation = nil
         resetVideoDetection()
+        if sourceRefreshIsAutomatic { updateMediaState() }
         syncState()
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         syncState()
         guard let url = webView.url, BrowserAddress.isBrowsableURL(url) else { return }
         requestedURL = url
+        guard recordsHistory else { return }
         do { try store.recordVisit(url: url, title: webView.title ?? "") }
         catch { alertMessage = "无法保存浏览器记录，请稍后重试。" }
         refreshBookmarkIcon()
@@ -477,6 +486,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func videoAnalysisDidDismiss() {
+        if refreshCompletionPending {
+            refreshCompletionPending = false
+            onRefreshFinished?()
+            return
+        }
         // Present only after UIKit has finished dismissing the analysis sheet.
         if let queued = queuedNativeSession, active, !showingHome, nativeContext?.token == queued.id {
             queuedNativeSession = nil
@@ -484,8 +498,22 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         } else if videoAnalysis == nil { dismissVideoAnalysis() }
     }
 
+    func automaticRefreshCandidate(for target: OnlineSourceRefreshTarget) -> WebVideoCandidate? {
+        guard let analysis = videoAnalysis, !analysis.isScanning else { return nil }
+        guard let candidate = target.automaticCandidate(in: analysis.videos, pageURL: analysis.pageURL),
+              let detected = detectedVideos[candidate.documentID + "/" + candidate.elementID],
+              detected.frame?.isMainFrame != false else { return nil }
+        return candidate
+    }
+
+    func cancelSourceRefreshPreparation() {
+        refreshCompletionPending = false
+        cancelPreparation()
+    }
+
     func selectAnalyzedVideo(_ id: String, action: WebVideoAction, store: OnlineVideoStore, cover: Data? = nil) {
-        guard active, !showingHome, !isLoading, nativeContext == nil,
+        guard (action == .refresh) == (onRefreshSource != nil),
+              active, !showingHome, !isLoading, nativeContext == nil,
               let analysis = videoAnalysis, !analysis.isScanning, analysis.busyID == nil,
               let candidate = analysis.videos.first(where: { $0.id == id }), candidate.analysisRestriction == nil else { return }
         guard let video = detectedVideos[candidate.documentID + "/" + candidate.elementID], video.candidate.id == id else {
@@ -502,7 +530,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         handoffTask = Task { [weak self] in
             guard let self else { return }
-            await prepareNativePlayback(video, token: token, savingTo: action == .save ? store : nil, cover: cover)
+            await prepareNativePlayback(video, token: token, savingTo: action == .save ? store : nil, cover: cover, refreshing: action == .refresh)
         }
     }
 
@@ -521,7 +549,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         return Array(fresh.filter { $0.candidate.canAnalyze }.sorted { $0.candidate.interactionAt > $1.candidate.interactionAt }.prefix(64))
     }
 
-    private func prepareNativePlayback(_ video: DetectedVideo, token: UUID, savingTo store: OnlineVideoStore?, cover: Data?) async {
+    private func prepareNativePlayback(_ video: DetectedVideo, token: UUID, savingTo store: OnlineVideoStore?, cover: Data?, refreshing: Bool = false) async {
         guard handoff.token == token else { return }
         var pausedForHandoff = false
         var resumeAfterFailedHandoff = false
@@ -567,6 +595,24 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
                 failPreparation(token, notice: notice)
                 videoAnalysis?.videos.removeAll { $0.id == video.candidate.id }
                 videoAnalysis?.message = notice
+                return
+            }
+            if refreshing {
+                guard let commit = onRefreshSource, let pageURL = videoAnalysis?.pageURL,
+                      !sourceRefreshIsAutomatic || (fresh.declaredMainSource == true && (fresh.analysisPhase ?? fresh.phase) == .content) else {
+                    failPreparation(token, notice: "无法确认原视频，请在网页中选择。")
+                    return
+                }
+                let source = PlaybackSource(webURL: url, title: fresh.title.isEmpty ? title : fresh.title,
+                    asset: asset, startPosition: 0, pageURL: pageURL, cookieHost: video.cookieHost,
+                    qualities: fresh.qualities ?? [])
+                try commit(source, duration.seconds)
+                _ = handoff.finish(token)
+                timeoutTask?.cancel(); timeoutTask = nil; pendingAsset = nil
+                webView.pauseAllMediaPlayback(completionHandler: nil)
+                refreshCompletionPending = !sourceRefreshIsAutomatic
+                videoAnalysis = nil
+                if sourceRefreshIsAutomatic { onRefreshFinished?() }
                 return
             }
             if let store, let pageURL = videoAnalysis?.pageURL {
@@ -627,6 +673,14 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             queuedNativeSession = WebPlaybackSession(id: token, source: source)
             videoAnalysis = nil
         } catch {
+            if refreshing, (error as? CocoaError)?.code == .fileWriteFileExists, handoff.token == token {
+                _ = handoff.finish(token)
+                timeoutTask?.cancel(); timeoutTask = nil; pendingAsset = nil
+                refreshCompletionPending = !sourceRefreshIsAutomatic
+                videoAnalysis = nil
+                if sourceRefreshIsAutomatic { onRefreshFinished?() }
+                return
+            }
             if handoff.token == token {
                 if nativeContext?.token == token {
                     abandonPreparedContext(token)

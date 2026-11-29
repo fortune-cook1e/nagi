@@ -146,7 +146,7 @@ struct LibraryView: View {
         .alert("暂时无法播放", isPresented: Binding(get: { library.failedOnlineID != nil }, set: { if !$0 { library.failedOnlineID = nil } })) {
             if let id = library.failedOnlineID {
                 Button("重试") { library.failedOnlineID = nil; library.playOnline(id) }
-                Button("打开来源网页") { library.failedOnlineID = nil; library.sourceRequestID = id }
+                Button("刷新") { library.requestSourceRefresh(id, resumePlayback: true) }
             }
             Button("取消", role: .cancel) { library.failedOnlineID = nil }
         } message: { Text("链接可能已失效、需要登录或网络暂不可用。收藏记录仍然保留。") }

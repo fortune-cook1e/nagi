@@ -14,6 +14,7 @@ final class BrowserTabsModel {
     private(set) var showingOverview = false
     var notice: String?
     @ObservationIgnored private var active = false
+    @ObservationIgnored private var sourceRefreshReserved = false
     @ObservationIgnored private var snapshotTokens: [UUID: UUID] = [:]
 
     var current: BrowserModel? { pages[session.selectedID] }
@@ -62,6 +63,45 @@ final class BrowserTabsModel {
         page.setActive(true)
         page.open(video.pageURL)
         updateActivity()
+    }
+
+    func makeSourceRefreshPage() -> BrowserModel {
+        sourceRefreshReserved = true
+        session.releaseBackgroundPages()
+        prunePages()
+        updateActivity()
+        let page = BrowserModel(store: store, downloads: downloads)
+        page.recordsHistory = false
+        page.sourceRefreshIsAutomatic = true
+        page.setActive(true)
+        return page
+    }
+
+    func discardSourceRefreshPage(_ id: UUID) {
+        removeTab(id)
+        if active && !showingOverview { ensureCurrent() }
+        updateActivity()
+    }
+
+    func releaseSourceRefreshPage() { sourceRefreshReserved = false; updateActivity() }
+
+    func adoptSourceRefreshPage(_ page: BrowserModel) -> UUID? {
+        guard let url = page.addressURL else { return nil }
+        current?.setActive(false)
+        if session.tabs.count >= 10, let oldest = session.tabs.first(where: { $0.id != session.selectedID }) {
+            removeTab(oldest.id)
+        }
+        guard let id = session.add(url: url) else { return nil }
+        newTabID = id; showingOverview = false
+        prunePages()
+        configurePage(page, id: id)
+        pages[id] = page
+        sourceRefreshReserved = false
+        // Root switches to the browser immediately after adoption. Keep this
+        // page's analysis state intact until that SwiftUI update arrives.
+        active = true
+        updateActivity()
+        return id
     }
 
     func showOverview() {
@@ -135,6 +175,11 @@ final class BrowserTabsModel {
 
     private func makePage(id: UUID, configuration: WKWebViewConfiguration = WKWebViewConfiguration()) -> BrowserModel {
         let page = BrowserModel(store: store, configuration: configuration, downloads: downloads)
+        configurePage(page, id: id)
+        return page
+    }
+
+    private func configurePage(_ page: BrowserModel, id: UUID) {
         page.onStateChanged = { [weak self] page in
             guard let self, pages[id] === page else { return }
             session.update(id: id, url: page.addressURL, title: page.title)
@@ -146,7 +191,6 @@ final class BrowserTabsModel {
         page.onNewWindow = { [weak self] configuration, url in
             self?.openNewWindow(configuration: configuration, url: url)
         }
-        return page
     }
 
     private func openNewWindow(configuration: WKWebViewConfiguration, url: URL) -> WKWebView? {
@@ -165,7 +209,7 @@ final class BrowserTabsModel {
     }
 
     private func updateActivity() {
-        for (id, page) in pages { page.setActive(active && !showingOverview && id == session.selectedID) }
+        for (id, page) in pages { page.setActive(active && !sourceRefreshReserved && !showingOverview && id == session.selectedID) }
     }
 
     private func prunePages() {

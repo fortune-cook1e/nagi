@@ -17,13 +17,16 @@ Approved behavior to preserve, not a feature backlog. Report discrepancies befor
 ## Browser and online videos
 
 - Keep at most 10 tabs, with at most the current and most recent web pages resident; release background pages on memory pressure. Switching away pauses page media. History keeps at most 100 entries.
-- Opening an online favorite's source page always creates a foreground tab, even when that URL is already open, and preserves the current tab. At 10 tabs, close the oldest non-current tab by creation order without an additional notice.
+- A favorite's Refresh action starts one temporary page, with a 15-second automatic limit. Reuse that same page in a foreground tab if manual interaction is needed, retaining the current tab. At 10 tabs, close the oldest non-current tab without an additional notice. Close the temporary refresh tab/page when the operation ends.
 - New tabs select a fresh home page, with a card-scale transition. Home resets the address draft; search uses Google, while valid web addresses open directly.
 - Bottom actions: back, forward, centered new-tab button, tab count, video analysis, menu. Home and history live in the menu; bookmarks are available from home and the menu. Show all shortcuts on home, followed by the bookmarks entry.
 - Bookmarks support website icons, optional domain grouping, pinning and swipe actions. Show the saved date when known; leave legacy unknown dates blank.
 - Analysis lists detected videos for explicit play/save selection; it does not auto-play or skip ads. Exclude known ads and known durations below the configured minimum threshold (10 seconds by default; 0 disables duration filtering); retain unknown durations until selection validates them. Detection is not a guarantee of native playback support.
 - Online favorites store a media reference and source page, not a downloaded copy. An expired/unsupported source needs an honest error and retry/source-page route, not an endless spinner. Before opening the player, retry metadata preparation once with a fresh asset only for a network timeout or interrupted connection; cancellation, invalid media and permission failures are not retried.
 - Updating an online source preserves record identity, progress, timepoints and privacy. Never strip signed URL parameters to guess that two videos are identical.
+- Refresh is available in list swipe actions and playback-failure prompts, replacing the separate source-page action. Retry reuses the saved URL; Refresh obtains a new source. Refresh is user-initiated, never a background sweep of all favorites.
+- Automatically update only one unambiguous main-frame source explicitly declared by the original page/player and verified as playable with compatible duration. Multiple/uncertain sources, ads, login or required gestures hand off to the webpage; do not auto-play the page or skip its ads. Manual analysis updates the bound original record without requiring native playback first, including after redirects.
+- A refresh from playback failure resumes at the saved position; a proactive refresh updates only. Cancellation, backgrounding, access loss or a changed/removed original invalidates pending work. Keep the old record on failure; if the new source already belongs to another favorite, report the conflict without merging or deleting records.
 - Completed MP4 downloads enter the ordinary local library. Display speed, transferred/total bytes and percentage when known; do not invent totals. Publish without retaining a second large staging copy.
 
 ## Privacy and removal

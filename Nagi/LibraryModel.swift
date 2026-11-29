@@ -25,7 +25,8 @@ final class LibraryModel {
     var loadingOnlineID: UUID?
     var failedOnlineID: UUID?
     var pendingOnlineFailureID: UUID?
-    var sourceRequestID: UUID?
+    var sourceRefreshRequest: OnlineSourceRefreshRequest?
+    var refreshingOnlineID: UUID?
     @ObservationIgnored var onlineTask: Task<Void, Never>?
     @ObservationIgnored var onlineRequestID: UUID?
     private var activeImports = 0
@@ -99,7 +100,18 @@ final class LibraryModel {
         } catch { errorMessage = "无法读取私密视频，请重试。" }
     }
 
+    func requestSourceRefresh(_ id: UUID, resumePlayback: Bool = false) {
+        guard refreshingOnlineID == nil, online.item(id, unlocked: vault.isUnlocked) != nil else { return }
+        cancelOnlinePreparation()
+        failedOnlineID = nil
+        refreshingOnlineID = id
+        sourceRefreshRequest = OnlineSourceRefreshRequest(videoID: id, resumePlayback: resumePlayback)
+    }
+
+    func cancelSourceRefresh() { sourceRefreshRequest = nil; refreshingOnlineID = nil }
+
     func closePrivate(preservePlayback: Bool = false) {
+        cancelSourceRefresh()
         cancelOnlinePreparation()
         let source = activePlaybackSource ?? onlineSession?.source ?? currentVideo.map { PlaybackSource(video: $0) }
         if let source, source.isPrivate {
