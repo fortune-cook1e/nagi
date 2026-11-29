@@ -29,9 +29,9 @@ struct LibraryView: View {
             if library.vault.enabled && library.vault.entryVisible && !library.showingPrivate {
                 Button { requestPrivate() } label: {
                     HStack {
-                        Label("私密空间", systemImage: "lock")
+                        NagiIconLabel(title: "私密空间", icon: .lock, size: 16)
                         Spacer()
-                        Image(systemName: "chevron.right")
+                        NagiIconView(.chevronRight, size: 14)
                     }
                     .font(.subheadline)
                     .padding(16)
@@ -109,7 +109,7 @@ struct LibraryView: View {
         .overlay {
             if scenePhase != .active && (library.showingPrivate || library.currentVideo?.isPrivate == true || library.onlineSession?.source.isPrivate == true) {
                 NagiStyle.background.ignoresSafeArea()
-                    .overlay(Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(NagiStyle.accent))
+                    .overlay(NagiIconView(.lock, size: 34).foregroundStyle(NagiStyle.accent))
             }
         }
         .alert("操作未完成", isPresented: Binding(
@@ -154,12 +154,11 @@ struct LibraryView: View {
         HStack(alignment: .center) {
             if library.showingPrivate {
                 Button { library.showingPrivate = false } label: {
-                    Image(systemName: "chevron.left").frame(width: 36, height: 44)
+                    NagiIconView(.chevronLeft).frame(width: 36, height: 44)
                 }.accessibilityLabel("返回普通视频")
             }
             if library.showingPrivate {
-                Image(systemName: "lock.fill")
-                    .font(.subheadline)
+                NagiIconView(.lock, size: 15)
                     .foregroundStyle(NagiStyle.secondary)
                     .accessibilityLabel("私密空间")
             }
@@ -167,8 +166,7 @@ struct LibraryView: View {
             Button {
                 showingImporter = true
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 21, weight: .regular))
+                NagiIconView(.plus, size: 21)
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -180,10 +178,10 @@ struct LibraryView: View {
                 accessSucceeded = false
                 accessPurpose = library.vault.hasPIN ? .trashUnlock : .trashSetup
             } label: {
-                Image(systemName: "trash").frame(width: 44, height: 44)
+                NagiIconView(.trash).frame(width: 44, height: 44)
             }.foregroundStyle(.white).accessibilityLabel("回收站")
             Button { showingSettings = true } label: {
-                Image(systemName: "slider.horizontal.3").frame(width: 44, height: 44)
+                NagiIconView(.slidersHorizontal).frame(width: 44, height: 44)
             }.foregroundStyle(.white).accessibilityLabel("设置")
         }
         .padding(.horizontal, 24)
@@ -194,8 +192,7 @@ struct LibraryView: View {
     private var emptyLibrary: some View {
         VStack(spacing: 18) {
             Spacer()
-            Image(systemName: library.showingPrivate ? "lock.rectangle" : "play.rectangle")
-                .font(.system(size: 48, weight: .ultraLight))
+            NagiIconView(library.showingPrivate ? .lock : .squarePlay, size: 48)
                 .foregroundStyle(NagiStyle.accent)
                 .accessibilityHidden(true)
             Text(library.showingPrivate ? "还没有私密视频" : library.showingOnline ? "还没有在线收藏" : "还没有视频")
@@ -208,8 +205,11 @@ struct LibraryView: View {
                 if library.showingPrivate { library.showingPrivate = false }
                 else { showingImporter = true }
             } label: {
-                Label(library.showingPrivate ? "选择视频" : "导入视频",
-                      systemImage: library.showingPrivate ? "rectangle.stack" : "plus")
+                NagiIconLabel(
+                    title: library.showingPrivate ? "选择视频" : "导入视频",
+                    icon: library.showingPrivate ? .layers : .plus,
+                    size: 16
+                )
                     .font(.subheadline.weight(.medium))
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)

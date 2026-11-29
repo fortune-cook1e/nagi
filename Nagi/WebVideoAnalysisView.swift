@@ -14,12 +14,12 @@ struct WebVideoAnalysisView: View {
                 }
                 Spacer()
                 Button { browser.refreshVideoAnalysis() } label: {
-                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                    NagiIconView(.refresh).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("重新分析视频")
                 .disabled(browser.videoAnalysis?.isScanning == true || browser.videoAnalysis?.busyID != nil)
                 Button { browser.dismissVideoAnalysis() } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                    NagiIconView(.close).frame(width: 44, height: 44)
                 }.accessibilityLabel("关闭视频分析")
             }
             .padding(.leading, 20).padding(.trailing, 8).padding(.top, 12)
@@ -34,7 +34,7 @@ struct WebVideoAnalysisView: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if analysis.videos.isEmpty {
                     VStack(spacing: 14) {
-                        Image(systemName: "video.slash").font(.system(size: 30)).foregroundStyle(NagiStyle.secondary)
+                        NagiIconView(.videoOff, size: 30).foregroundStyle(NagiStyle.secondary)
                         Text(analysis.message ?? "未发现可用的视频来源").font(.headline)
                         Text("请在网页启动目标视频后重新分析。")
                             .font(.subheadline).foregroundStyle(NagiStyle.secondary).multilineTextAlignment(.center)
@@ -91,7 +91,7 @@ private struct WebVideoAnalysisRow: View {
                         Color.black.opacity(0.3)
                         if let cover, let image = UIImage(data: cover) {
                             Image(uiImage: image).resizable().scaledToFill()
-                        } else { Image(systemName: "video").foregroundStyle(NagiStyle.secondary) }
+                        } else { NagiIconView(.video).foregroundStyle(NagiStyle.secondary) }
                     }
                     .frame(width: 88, height: 56).clipped()
                     if video.duration.isFinite && video.duration > 0 {
@@ -107,16 +107,16 @@ private struct WebVideoAnalysisRow: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 0) {
                     if refreshing {
-                        actionButton(.refresh, icon: "arrow.clockwise", label: "选择\(video.title)刷新原收藏")
+                        actionButton(.refresh, icon: .refresh, label: "选择\(video.title)刷新原收藏")
                     } else {
-                        actionButton(.play, icon: "play.fill", label: "原生播放：\(video.title)")
-                        actionButton(saved ? .unsave : .save, icon: saved ? "star.fill" : "star",
+                        actionButton(.play, icon: .play, label: "原生播放：\(video.title)")
+                        actionButton(saved ? .unsave : .save, icon: .star,
                                      label: saved ? "取消收藏视频：\(video.title)" : "收藏视频：\(video.title)")
                     }
                 }
             }
             if let reason = error ?? video.analysisRestriction {
-                Label(reason, systemImage: "exclamationmark.circle")
+                NagiIconLabel(title: reason, icon: .circleAlert, size: 13)
                     .font(.caption).foregroundStyle(NagiStyle.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -131,11 +131,11 @@ private struct WebVideoAnalysisRow: View {
         }
     }
 
-    private func actionButton(_ value: WebVideoAction, icon: String, label: String) -> some View {
+    private func actionButton(_ value: WebVideoAction, icon: NagiIcon, label: String) -> some View {
         Button { select(value, cover) } label: {
             Group {
                 if action == value { ProgressView().tint(NagiStyle.accent) }
-                else { Image(systemName: icon).font(.system(size: 18)) }
+                else { NagiIconView(icon, size: 18) }
             }
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }

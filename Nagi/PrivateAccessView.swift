@@ -26,8 +26,7 @@ struct PrivateAccessView: View {
                 Button("取消") { dismiss() }
                     .foregroundStyle(NagiStyle.secondary)
             }
-            Image(systemName: creating ? "key.fill" : "lock.shield")
-                .font(.system(size: 40, weight: .light))
+            NagiIconView(creating ? .keyRound : .shieldCheck, size: 40)
                 .foregroundStyle(NagiStyle.accent)
                 .padding(.top, 12)
             Text(title).font(.title2.weight(.medium))
@@ -53,7 +52,10 @@ struct PrivateAccessView: View {
                 Button {
                     Task { await biometrics() }
                 } label: {
-                    Label(purpose == .changePIN ? "通过 Face ID 重设密码" : "使用 Face ID", systemImage: "faceid")
+                    NagiIconLabel(
+                        title: purpose == .changePIN ? "通过 Face ID 重设密码" : "使用 Face ID",
+                        icon: .scanFace
+                    )
                 }
                 .buttonStyle(.bordered).controlSize(.large).disabled(busy)
             }

@@ -78,7 +78,7 @@ struct TimepointThumbnail: View {
         ZStack {
             Color.black.opacity(0.35)
             if let image { Image(uiImage: image).resizable().scaledToFit() }
-            else { Image(systemName: "photo").foregroundStyle(NagiStyle.secondary) }
+            else { NagiIconView(.image, size: 18).foregroundStyle(NagiStyle.secondary) }
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))

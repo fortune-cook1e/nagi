@@ -13,8 +13,17 @@ struct BrowserCollectionView: View {
     var body: some View {
         Group {
             if showingHistory ? store.history.isEmpty : store.bookmarks.isEmpty {
-                ContentUnavailableView(showingHistory ? "暂无历史记录" : "暂无收藏",
-                                       systemImage: showingHistory ? "clock" : "star")
+                ContentUnavailableView {
+                    NagiIconLabel(
+                        title: showingHistory ? "暂无历史记录" : "暂无收藏",
+                        icon: showingHistory ? .clock : .star,
+                        size: 40
+                    )
+                } description: {
+                    EmptyView()
+                } actions: {
+                    EmptyView()
+                }
             } else {
                 List {
                     if showingHistory { historyRows }
@@ -30,13 +39,13 @@ struct BrowserCollectionView: View {
         .toolbar {
             if showingHistory {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { confirmingClear = true } label: { Image(systemName: "trash") }
+                    Button { confirmingClear = true } label: { NagiIconView(.trash) }
                         .disabled(store.history.isEmpty).accessibilityLabel("清空历史记录")
                 }
             } else {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { perform { try store.setBookmarkGrouping(!store.groupsBookmarksByDomain) } } label: {
-                        Image(systemName: store.groupsBookmarksByDomain ? "list.bullet" : "list.bullet.indent")
+                        NagiIconView(store.groupsBookmarksByDomain ? .list : .listTree)
                     }
                     .accessibilityLabel(store.groupsBookmarksByDomain ? "切换普通列表" : "按网站分组")
                     .accessibilityValue(store.groupsBookmarksByDomain ? "网站分组" : "普通列表")
@@ -75,8 +84,7 @@ struct BrowserCollectionView: View {
                     }
                 } label: {
                     HStack(spacing: 10) {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.medium)).foregroundStyle(NagiStyle.secondary)
+                        NagiIconView(.chevronRight, size: 12).foregroundStyle(NagiStyle.secondary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                         Text(group.domain).font(.subheadline.weight(.medium)).foregroundStyle(.white)
                         Spacer()
@@ -104,11 +112,11 @@ struct BrowserCollectionView: View {
                 .buttonStyle(.plain)
 
                 if bookmark.pinnedAt != nil {
-                    Image(systemName: "pin.fill").font(.caption).foregroundStyle(NagiStyle.accent)
+                    NagiIconView(.pin, size: 12).foregroundStyle(NagiStyle.accent)
                         .accessibilityLabel("已置顶")
                 }
                 if bookmark.isShortcut {
-                    Image(systemName: "house.fill").font(.caption).foregroundStyle(NagiStyle.secondary)
+                    NagiIconView(.house, size: 12).foregroundStyle(NagiStyle.secondary)
                         .accessibilityLabel("快捷入口")
                 }
             }
@@ -116,17 +124,20 @@ struct BrowserCollectionView: View {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 // Keep the row visible until the confirmation is accepted.
                 Button { deletingBookmark = bookmark } label: {
-                    Label("删除", systemImage: "trash")
+                    NagiIconLabel(title: "删除", icon: .trash)
                 }.tint(.red)
                 Button {
                     perform { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
                 } label: {
-                    Label(bookmark.isShortcut ? "移除入口" : "设为入口", systemImage: "house")
+                    NagiIconLabel(title: bookmark.isShortcut ? "移除入口" : "设为入口", icon: .house)
                 }.tint(NagiStyle.accent)
                 Button {
                     perform { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
                 } label: {
-                    Label(bookmark.pinnedAt == nil ? "置顶" : "取消置顶", systemImage: bookmark.pinnedAt == nil ? "pin" : "pin.slash")
+                    NagiIconLabel(
+                        title: bookmark.pinnedAt == nil ? "置顶" : "取消置顶",
+                        icon: bookmark.pinnedAt == nil ? .pin : .pinOff
+                    )
                 }.tint(.orange)
             }
             .contextMenu { bookmarkActions(bookmark) }
@@ -149,7 +160,7 @@ struct BrowserCollectionView: View {
                     .buttonStyle(.plain)
                     .swipeActions(allowsFullSwipe: false) {
                         Button { perform { try store.deleteHistory(id: entry.id) } } label: {
-                            Label("删除", systemImage: "trash")
+                            NagiIconLabel(title: "删除", icon: .trash)
                         }.tint(.red)
                     }
                     .listRowBackground(NagiStyle.background)
@@ -159,17 +170,28 @@ struct BrowserCollectionView: View {
     }
 
     @ViewBuilder private func bookmarkActions(_ bookmark: BrowserBookmark) -> some View {
-        Button("编辑名称", systemImage: "pencil") {
+        Button {
             draft = BookmarkDraft(url: bookmark.url, title: bookmark.title, isShortcut: bookmark.isShortcut)
+        } label: {
+            NagiIconLabel(title: "编辑名称", icon: .pencil)
         }
-        Button(bookmark.pinnedAt == nil ? "置顶" : "取消置顶", systemImage: bookmark.pinnedAt == nil ? "pin" : "pin.slash") {
+        Button {
             perform { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
+        } label: {
+            NagiIconLabel(
+                title: bookmark.pinnedAt == nil ? "置顶" : "取消置顶",
+                icon: bookmark.pinnedAt == nil ? .pin : .pinOff
+            )
         }
-        Button(bookmark.isShortcut ? "移除快捷入口" : "设为快捷入口", systemImage: "house") {
+        Button {
             perform { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
+        } label: {
+            NagiIconLabel(title: bookmark.isShortcut ? "移除快捷入口" : "设为快捷入口", icon: .house)
         }
-        Button("删除收藏", systemImage: "trash", role: .destructive) {
+        Button(role: .destructive) {
             deletingBookmark = bookmark
+        } label: {
+            NagiIconLabel(title: "删除收藏", icon: .trash)
         }
     }
 

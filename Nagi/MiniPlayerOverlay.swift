@@ -131,16 +131,14 @@ struct MiniPlayerOverlay: View {
             VStack {
                 HStack {
                     Button { library.expandMiniPlayer() } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 13, weight: .semibold))
+                        NagiIconView(.maximize, size: 13)
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel("展开全屏")
                     Spacer()
                     Button { library.stopMiniPlayer() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .semibold))
+                        NagiIconView(.close, size: 13)
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
@@ -153,8 +151,7 @@ struct MiniPlayerOverlay: View {
                 session.playback.togglePlayback()
                 controlsRevision = UUID()
             } label: {
-                Image(systemName: session.playback.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 22))
+                NagiIconView(session.playback.isPlaying ? .pause : .play, size: 22)
                     .frame(width: 44, height: 44)
                     .background(.black.opacity(0.45), in: Circle())
             }

@@ -17,7 +17,7 @@ struct OnlineVideoRow: View {
                 Text(video.title).font(.subheadline.weight(.medium)).foregroundStyle(.white)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 5) {
-                    Image(systemName: "cloud").accessibilityLabel("在线视频")
+                    NagiIconView(.cloud).accessibilityLabel("在线视频")
                     Text(video.pageURL.host ?? "").lineLimit(1)
                     if loading { ProgressView().controlSize(.mini) }
                 }.font(.caption).foregroundStyle(NagiStyle.secondary)
@@ -54,16 +54,19 @@ struct SwipeOnlineVideoRow: View {
         .overlay(alignment: .trailing) {
             if library.refreshingOnlineID == video.id {
                 Button { library.cancelSourceRefresh() } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44).background(NagiStyle.background)
+                    NagiIconView(.close).frame(width: 44, height: 44).background(NagiStyle.background)
                 }.accessibilityLabel("取消刷新")
             }
         }
         .accessibilityLabel("播放\(video.title)")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button { confirmingDelete = true } label: { Label("删除", systemImage: "trash") }.tint(.red)
-            Button(action: move) { Label(video.isPrivate ? "移出私密" : "设为私密", systemImage: video.isPrivate ? "lock.open" : "lock") }
+            Button { confirmingDelete = true } label: { NagiIconLabel(title: "删除", icon: .trash) }.tint(.red)
+            Button(action: move) {
+                NagiIconLabel(title: video.isPrivate ? "移出私密" : "设为私密",
+                              icon: video.isPrivate ? .lockKeyholeOpen : .lock)
+            }
                 .tint(NagiStyle.accent)
-            Button { library.requestSourceRefresh(video.id) } label: { Label("刷新", systemImage: "arrow.clockwise") }
+            Button { library.requestSourceRefresh(video.id) } label: { NagiIconLabel(title: "刷新", icon: .refresh) }
                 .tint(NagiStyle.accent)
                 .disabled(library.refreshingOnlineID != nil)
         }

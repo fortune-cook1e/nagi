@@ -41,7 +41,7 @@ struct TrashView: View {
                         if count == 0 {
                             Spacer()
                             VStack(spacing: 16) {
-                                Image(systemName: "trash").font(.system(size: 36, weight: .light))
+                                NagiIconView(.trash, size: 36)
                                 Text("回收站是空的").font(.subheadline)
                             }.foregroundStyle(NagiStyle.secondary)
                             Spacer()
@@ -53,10 +53,10 @@ struct TrashView: View {
                                         .accessibilityValue("\(ByteCountFormatter.string(fromByteCount: item.video.size, countStyle: .file))，剩余 \(item.remainingDays()) 天")
                                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                                             Button { confirmation = .video(item) } label: {
-                                                Label("删除", systemImage: "trash")
+                                                NagiIconLabel(title: "删除", icon: .trash)
                                             }.tint(.red)
                                             Button { Task { await library.restore(item) } } label: {
-                                                Label("恢复", systemImage: "arrow.uturn.backward")
+                                                NagiIconLabel(title: "恢复", icon: .undo)
                                             }.tint(NagiStyle.accent)
                                         }
                                         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
@@ -66,8 +66,8 @@ struct TrashView: View {
                                 ForEach(onlineItems) { item in
                                     OnlineVideoRow(video: item, store: library.online, footer: "剩余 \(item.remainingDays()) 天")
                                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                            Button { confirmation = .online(item) } label: { Label("删除", systemImage: "trash") }.tint(.red)
-                                            Button { library.restoreOnline(item.id) } label: { Label("恢复", systemImage: "arrow.uturn.backward") }.tint(NagiStyle.accent)
+                                            Button { confirmation = .online(item) } label: { NagiIconLabel(title: "删除", icon: .trash) }.tint(.red)
+                                            Button { library.restoreOnline(item.id) } label: { NagiIconLabel(title: "恢复", icon: .undo) }.tint(NagiStyle.accent)
                                         }
                                         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
                                         .listRowBackground(NagiStyle.background)
@@ -81,7 +81,7 @@ struct TrashView: View {
                             .font(.caption2).foregroundStyle(NagiStyle.secondary).padding(16)
                     }
                 } else {
-                    NagiStyle.background.overlay(Image(systemName: "lock.fill").font(.largeTitle))
+                    NagiStyle.background.overlay(NagiIconView(.lock, size: 34))
                 }
             }
             .background(NagiStyle.background)
@@ -89,7 +89,7 @@ struct TrashView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { library.closeTrash() } label: { Image(systemName: "chevron.left") }
+                    Button { library.closeTrash() } label: { NagiIconView(.chevronLeft) }
                         .accessibilityLabel("返回视频列表")
                 }
                 ToolbarItem(placement: .topBarTrailing) {

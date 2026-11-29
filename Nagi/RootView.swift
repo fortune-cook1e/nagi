@@ -13,10 +13,10 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $selection) {
             LibraryView(library: library, isActive: selection == .videos)
-                .tabItem { Label("视频", systemImage: "play.rectangle") }
+                .tabItem { Label { Text("视频") } icon: { Image(uiImage: NagiIcon.squarePlay.tabBarImage) } }
                 .tag(Tab.videos)
             BrowserTabsView(tabs: browser, library: library)
-                .tabItem { Label("浏览器", systemImage: "globe") }
+                .tabItem { Label { Text("浏览器") } icon: { Image(uiImage: NagiIcon.globe.tabBarImage) } }
                 .tag(Tab.browser)
         }
         .toolbarBackground(NagiStyle.background, for: .tabBar)

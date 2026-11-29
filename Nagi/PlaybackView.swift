@@ -350,7 +350,7 @@ struct PlaybackView: View {
         } message: { Text("收藏记录仍然保留。") }
         .overlay {
             if scenePhase != .active && playback.source.isPrivate {
-                Color.black.ignoresSafeArea().overlay(Image(systemName: "lock.fill").font(.largeTitle))
+                Color.black.ignoresSafeArea().overlay(NagiIconView(.lock, size: 34))
             }
         }
     }
@@ -388,7 +388,7 @@ struct PlaybackView: View {
             if !playback.isReady && playback.errorMessage == nil { ProgressView().tint(.white) }
             if let message = playback.errorMessage {
                 VStack(spacing: 16) {
-                    Label("无法播放", systemImage: "exclamationmark.triangle").font(.title3)
+                    NagiIconLabel(title: "无法播放", icon: .triangleAlert, size: 20).font(.title3)
                     Text(message).font(.subheadline).multilineTextAlignment(.center)
                     Button(returnLabel) { close() }.buttonStyle(.bordered)
                 }.padding(32)
@@ -401,7 +401,11 @@ struct PlaybackView: View {
                     .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
                     .allowsHitTesting(false)
             } else if skipFeedback.isVisible {
-                Label(skipFeedback.text, systemImage: skipFeedback.seconds > 0 ? "forward.fill" : "backward.fill")
+                NagiIconLabel(
+                    title: skipFeedback.text,
+                    icon: skipFeedback.seconds > 0 ? .fastForward : .rewind,
+                    size: 16
+                )
                     .font(.subheadline.monospacedDigit().weight(.medium))
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(.black.opacity(0.65), in: Capsule())
@@ -409,7 +413,7 @@ struct PlaybackView: View {
                     .padding(.horizontal, 28)
                     .allowsHitTesting(false).accessibilityHidden(true)
             } else if playback.temporarilyFast {
-                Label("2×", systemImage: "forward.fill")
+                NagiIconLabel(title: "2×", icon: .fastForward, size: 16)
                     .accessibilityLabel("临时两倍速播放中")
                     .font(.subheadline).padding(12)
                     .background(.black.opacity(0.65), in: Capsule())
@@ -422,10 +426,9 @@ struct PlaybackView: View {
 
     private var normalHeader: some View {
         HStack(spacing: 12) {
-            iconButton("chevron.left", label: returnLabel, action: close)
+            iconButton(.chevronLeft, label: returnLabel, action: close)
             if playback.source.isPrivate {
-                Image(systemName: "lock.fill")
-                    .font(.subheadline).foregroundStyle(NagiStyle.secondary)
+                NagiIconView(.lock, size: 15).foregroundStyle(NagiStyle.secondary)
                     .accessibilityLabel("私密视频")
             }
             Spacer()
@@ -439,13 +442,13 @@ struct PlaybackView: View {
             Text(playback.source.title)
                 .font(.title3.weight(.medium)).lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if hasPlaylist { iconButton("list.bullet", label: "播放列表") { menu = .playlist } }
+            if hasPlaylist { iconButton(.list, label: "播放列表") { menu = .playlist } }
         }
         .padding(24)
     }
 
     private var playerSettings: some View {
-        iconButton("ellipsis", label: "播放设置") { menu = .settings }
+        iconButton(.ellipsis, label: "播放设置") { menu = .settings }
     }
 
     private func chrome(safeArea: EdgeInsets, width: CGFloat) -> some View {
@@ -454,10 +457,10 @@ struct PlaybackView: View {
         return VStack(spacing: 0) {
             if landscape {
                 HStack(spacing: 12) {
-                    iconButton("chevron.left", label: returnLabel, action: close)
+                    iconButton(.chevronLeft, label: returnLabel, action: close)
                     Text(playback.source.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 8)
-                    if hasPlaylist { iconButton("list.bullet", label: "播放列表") { menu = .playlist } }
+                    if hasPlaylist { iconButton(.list, label: "播放列表") { menu = .playlist } }
                     playerSettings
                 }
                 .padding(.leading, max(16, safeArea.leading))
@@ -537,17 +540,17 @@ struct PlaybackView: View {
                 }.font(.caption.monospacedDigit()).foregroundStyle(.white.opacity(0.8))
                 HStack(spacing: 0) {
                     HStack(spacing: 4) {
-                        iconButton("gobackward.10", label: "后退 10 秒", width: controlWidth) { skip(by: -10) }
-                        iconButton(playback.isPlaying ? "pause.fill" : "play.fill", label: playback.isPlaying ? "暂停" : "播放", width: controlWidth) {
+                        iconButton(.rewind, label: "后退 10 秒", width: controlWidth) { skip(by: -10) }
+                        iconButton(playback.isPlaying ? .pause : .play, label: playback.isPlaying ? "暂停" : "播放", width: controlWidth) {
                             playback.togglePlayback(); showControls()
                         }
-                        iconButton("goforward.10", label: "快进 10 秒", width: controlWidth) { skip(by: 10) }
+                        iconButton(.fastForward, label: "快进 10 秒", width: controlWidth) { skip(by: 10) }
                     }
                     .disabled(!playback.isReady || playback.errorMessage != nil)
                     Spacer(minLength: 8)
                     HStack(spacing: 0) {
                         let saved = timepoints.contains { $0.time.rounded(.down) == playback.position.rounded(.down) }
-                        iconButton(saved ? "bookmark.fill" : "bookmark", label: saved ? "当前时间点已收藏" : "收藏当前时间点", width: controlWidth, action: saveTimepoint)
+                        iconButton(.bookmark, label: saved ? "当前时间点已收藏" : "收藏当前时间点", width: controlWidth, action: saveTimepoint)
                             .foregroundStyle(saved ? NagiStyle.accent : .white)
                             .disabled(!playback.isReady || !canAccessTimepoints || playback.errorMessage != nil || playback.isScrubbing)
                         if isWebPlayback {
@@ -566,7 +569,7 @@ struct PlaybackView: View {
                                 qualityPanel()
                             }
                         }
-                        iconButton(landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: landscape ? "退出全屏" : "全屏播放", width: controlWidth) {
+                        iconButton(landscape ? .minimize : .maximize, label: landscape ? "退出全屏" : "全屏播放", width: controlWidth) {
                             if isBrowserPlayback && landscape { close() }
                             else {
                                 landscape.toggle()
@@ -595,7 +598,7 @@ struct PlaybackView: View {
                 } else if scrubPreview.isLoading {
                     ProgressView().tint(.white)
                 } else {
-                    Image(systemName: "film").foregroundStyle(.white.opacity(0.6))
+                    NagiIconView(.film).foregroundStyle(.white.opacity(0.6))
                 }
             }
             .frame(width: width, height: width * 9 / 16)
@@ -632,10 +635,10 @@ struct PlaybackView: View {
         return VStack(spacing: 0) {
             HStack {
                 Text("播放列表").font(.headline)
-                if playback.source.isPrivate { Image(systemName: "lock.fill").font(.caption) }
+                if playback.source.isPrivate { NagiIconView(.lock, size: 12) }
                 Text("\(items.count)").font(.subheadline.monospacedDigit()).foregroundStyle(NagiStyle.secondary)
                 Spacer()
-                iconButton("xmark", label: "关闭播放列表") { menu = nil }
+                iconButton(.close, label: "关闭播放列表") { menu = nil }
             }.padding(.horizontal, 16).padding(.top, 8)
             ScrollViewReader { proxy in
                 ScrollView {
@@ -652,7 +655,7 @@ struct PlaybackView: View {
                                     case .local(let video): VideoRow(video: video, progress: library.history.fraction(for: video))
                                     case .online(let video): OnlineVideoRow(video: video, store: library.online, loading: selectingOnlineID == video.id)
                                     }
-                                    if isCurrentItem(item) { Image(systemName: "speaker.wave.2.fill").foregroundStyle(NagiStyle.accent) }
+                                    if isCurrentItem(item) { NagiIconView(.volume, size: 16).foregroundStyle(NagiStyle.accent) }
                                 }
                                 .padding(.horizontal, 12)
                                 .background(isCurrentItem(item) ? NagiStyle.accent.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 12))
@@ -741,11 +744,11 @@ struct PlaybackView: View {
             HStack {
                 Text(timepointGroup == nil ? "时间点" : "选择时间点").font(.headline)
                 Spacer()
-                iconButton("xmark", label: "关闭时间点") { menu = nil }
+                iconButton(.close, label: "关闭时间点") { menu = nil }
             }.padding(.horizontal, 16).padding(.top, 8)
             if points.isEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: "bookmark").font(.title2)
+                    NagiIconView(.bookmark, size: 22)
                     Text("暂无时间点").font(.subheadline)
                 }
                 .foregroundStyle(NagiStyle.secondary)
@@ -764,7 +767,7 @@ struct PlaybackView: View {
                     .accessibilityLabel("跳转到 \(NagiStyle.timestamp(point.time))")
                     .listRowBackground(NagiStyle.surface)
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button { deletingTimepoint = point } label: { Label("删除", systemImage: "trash") }.tint(.red)
+                        Button { deletingTimepoint = point } label: { NagiIconLabel(title: "删除", icon: .trash) }.tint(.red)
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden)
@@ -855,8 +858,7 @@ struct PlaybackView: View {
                                     Text(quality.label)
                                     Spacer(minLength: 0)
                                     if selected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 13, weight: .semibold))
+                                        NagiIconView(.check, size: 13)
                                     }
                                 }
                                 .font(.subheadline.weight(selected ? .semibold : .regular))
@@ -884,17 +886,17 @@ struct PlaybackView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 if selected != .settings {
-                    iconButton("chevron.left", label: "返回播放设置") { menu = .settings }
+                    iconButton(.chevronLeft, label: "返回播放设置") { menu = .settings }
                 }
                 Text(selected == .settings ? "播放设置" : selected == .speed ? "播放速度" : "画面显示").font(.headline)
                 Spacer()
-                iconButton("xmark", label: "关闭选项") { menu = nil }
+                iconButton(.close, label: "关闭选项") { menu = nil }
             }
             if selected == .settings {
                 VStack(spacing: 0) {
                     if isWebPlayback && playback.source.pageURL != nil && updateTarget != nil {
                         Button { updateOnlineVideo() } label: {
-                            HStack { Image(systemName: "arrow.triangle.2.circlepath"); Spacer() }
+                            HStack { NagiIconView(.refresh); Spacer() }
                                 .frame(height: 44).contentShape(Rectangle())
                         }
                         .accessibilityLabel("更新这条收藏")
@@ -903,7 +905,7 @@ struct PlaybackView: View {
                     }
                     if !playback.source.isPrivate {
                         Button { minimizeToMiniPlayer() } label: {
-                            HStack { Text("小窗播放"); Spacer(); Image(systemName: "pip.enter") }
+                            HStack { Text("小窗播放"); Spacer(); NagiIconView(.pictureInPicture) }
                                 .padding(.vertical, 16).contentShape(Rectangle())
                         }
                         .disabled(!playback.isReady || playback.errorMessage != nil)
@@ -949,9 +951,9 @@ struct PlaybackView: View {
         }.buttonStyle(.plain)
     }
 
-    private func iconButton(_ icon: String, label: String, width: CGFloat = 44, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ icon: NagiIcon, label: String, width: CGFloat = 44, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 20)).frame(width: width, height: 44).contentShape(Rectangle())
+            NagiIconView(icon, size: 20).frame(width: width, height: 44).contentShape(Rectangle())
         }.accessibilityLabel(label)
     }
 

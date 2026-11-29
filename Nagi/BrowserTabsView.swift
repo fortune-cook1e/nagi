@@ -110,8 +110,8 @@ struct BrowserTabsView: View {
     @ViewBuilder private var downloadStatus: some View {
         if let status = tabs.downloads.status {
             HStack(spacing: 12) {
-                Image(systemName: tabs.downloads.isActive ? "arrow.down.circle" : "info.circle")
-                    .font(.system(size: 20)).accessibilityHidden(true)
+                NagiIconView(tabs.downloads.isActive ? .circleArrowDown : .info, size: 20)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(status).font(.footnote).lineLimit(1)
                     if tabs.downloads.isActive {
@@ -124,7 +124,7 @@ struct BrowserTabsView: View {
                     Button {
                         if tabs.downloads.isActive { tabs.downloads.cancel() }
                         else { tabs.downloads.dismissStatus() }
-                    } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                    } label: { NagiIconView(.close).frame(width: 44, height: 44) }
                     .accessibilityLabel(tabs.downloads.isActive ? "取消下载" : "关闭下载提示")
                 }
             }
@@ -200,7 +200,7 @@ private struct BrowserTabsOverview: View {
                 .padding(.horizontal, 20).padding(.bottom, 20)
             }
             Button(action: onNewTab) {
-                Image(systemName: "plus").font(.system(size: 26, weight: .medium))
+                NagiIconView(.plus, size: 26)
                     .frame(width: 56, height: 56)
                     .foregroundStyle(NagiStyle.background)
                     .background(NagiStyle.accent, in: Circle())
@@ -223,8 +223,8 @@ private struct BrowserTabsOverview: View {
             Button { tabs.select(tab.id) } label: {
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
-                        Image(systemName: tab.url == nil ? "house" : "globe")
-                            .font(.caption).foregroundStyle(NagiStyle.secondary)
+                        NagiIconView(tab.url == nil ? .house : .globe, size: 12)
+                            .foregroundStyle(NagiStyle.secondary)
                         Text(tab.displayTitle).font(.caption).lineLimit(1)
                         Spacer(minLength: 0)
                     }
@@ -238,8 +238,8 @@ private struct BrowserTabsOverview: View {
                                         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
                                 }
                             } else {
-                                Image(systemName: tab.url == nil ? "house" : "globe")
-                                    .font(.title).foregroundStyle(NagiStyle.secondary.opacity(0.5))
+                                NagiIconView(tab.url == nil ? .house : .globe, size: 28)
+                                    .foregroundStyle(NagiStyle.secondary.opacity(0.5))
                             }
                         }
                         .clipped()
@@ -256,7 +256,7 @@ private struct BrowserTabsOverview: View {
             .accessibilityAddTraits(tab.id == tabs.session.selectedID ? .isSelected : [])
             .overlay(alignment: .topTrailing) {
                 Button { tabs.close(tab.id) } label: {
-                    Image(systemName: "xmark").font(.caption).foregroundStyle(NagiStyle.secondary)
+                    NagiIconView(.close, size: 12).foregroundStyle(NagiStyle.secondary)
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("关闭\(tab.displayTitle)")

@@ -16,13 +16,15 @@ struct SwipeVideoRow: View {
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // Avoid the destructive role here: the row must remain until deletion is confirmed.
             Button { confirmingDelete = true } label: {
-                Label("删除", systemImage: "trash")
+                NagiIconLabel(title: "删除", icon: .trash)
             }
             .tint(.red)
 
             Button(action: move) {
-                Label(video.isPrivate ? "移出私密" : "设为私密",
-                      systemImage: video.isPrivate ? "lock.open" : "lock")
+                NagiIconLabel(
+                    title: video.isPrivate ? "移出私密" : "设为私密",
+                    icon: video.isPrivate ? .lockKeyholeOpen : .lock
+                )
             }
             .tint(NagiStyle.accent)
         }

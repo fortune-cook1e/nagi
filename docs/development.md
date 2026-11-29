@@ -15,6 +15,7 @@
 - Preserve stored-data compatibility and user media. Failed decoding must not become an empty successful write; use atomic persistence. Never reset data to fix a test, build or install failure.
 - Bind async work to its page/tab/video/request identity. Cancel on invalidation and reject late completions before saving or presenting UI. Release players, web views, assets and observers when their owner ends.
 - Generate small covers/previews on demand; do not open remote assets for every list row. Honor the resource limits in [product rules](product-rules.md).
+- Use only the required Phosphor Regular SVGs in `Nagi/Assets.xcassets/Phosphor` through `NagiIcon` mappings; do not add the full icon package. Preserve vector rendering, template tinting and accessibility labels. Keep provenance and the MIT notice in `Nagi/Resources/Phosphor-ATTRIBUTION.txt`.
 - Keep cookies scoped to the intended media host/path and approved request context. Do not forward all cookies or weaken navigation/protection checks for compatibility.
 - Keep credentials, cookies, signed URLs and personal media details out of logs, screenshots, fixtures and handoffs. Use synthetic test data and redact necessary diagnostics.
 

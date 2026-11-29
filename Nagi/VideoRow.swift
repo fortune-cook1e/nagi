@@ -21,8 +21,7 @@ struct VideoRow: View {
                         .frame(width: 116, height: 74)
                         .clipped()
                 } else {
-                    Image(systemName: "play.rectangle")
-                        .font(.title2.weight(.light))
+                    NagiIconView(.squarePlay, size: 22)
                         .foregroundStyle(NagiStyle.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

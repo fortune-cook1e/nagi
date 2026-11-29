@@ -31,7 +31,7 @@ struct BrowserView: View {
                 if let title = browser.sourceRefreshTitle {
                     HStack(spacing: 8) {
                         Button { browser.onCancelSourceRefresh?() } label: {
-                            Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                            NagiIconView(.chevronLeft).frame(width: 44, height: 44)
                         }.accessibilityLabel("取消刷新并返回收藏")
                         Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
                         Spacer()
@@ -51,7 +51,7 @@ struct BrowserView: View {
                     if browser.showingHome { home }
                     else if browser.loadFailed {
                         VStack(spacing: 16) {
-                            Image(systemName: "wifi.exclamationmark").font(.largeTitle)
+                            NagiIconView(.wifiOff, size: 34)
                             Text("网页无法打开").font(.headline)
                             Button("重试") { browser.reload() }.buttonStyle(.bordered)
                         }
@@ -70,7 +70,7 @@ struct BrowserView: View {
                             Button("打开") { browser.openBlockedNavigation(blocked.id) }
                                 .font(.subheadline).frame(minHeight: 44)
                             Button { browser.dismissBlockedNavigation(blocked.id) } label: {
-                                Image(systemName: "xmark").font(.caption).frame(width: 44, height: 44)
+                                NagiIconView(.close, size: 12).frame(width: 44, height: 44)
                             }.accessibilityLabel("关闭跳转提示")
                         }
                         .padding(.leading, 16).padding(.trailing, 4)
@@ -163,7 +163,7 @@ struct BrowserView: View {
 
     private var addressInput: some View {
         HStack(spacing: 8) {
-            Image(systemName: !browser.showingHome && !editingAddress && browser.url?.scheme == "https" ? "lock" : "magnifyingglass")
+            NagiIconView(!browser.showingHome && !editingAddress && browser.url?.scheme == "https" ? .lock : .search)
                 .foregroundStyle(NagiStyle.secondary).accessibilityHidden(true)
             TextField("Google 搜索或输入网址", text: $addressState.text)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -178,7 +178,7 @@ struct BrowserView: View {
                     if addressState.canUndoClear { addressState.undoClear() }
                     else { addressState.clear(isEditing: editingAddress) }
                 } label: {
-                    Image(systemName: addressState.canUndoClear ? "arrow.uturn.backward" : "xmark.circle.fill")
+                    NagiIconView(addressState.canUndoClear ? .undo : .circleX)
                         .frame(width: 44, height: 44)
                 }
                 .foregroundStyle(NagiStyle.secondary)
@@ -194,12 +194,12 @@ struct BrowserView: View {
         HStack(spacing: 8) {
             addressInput
             if addressState.showsRefresh && browser.hasPage && !editingAddress {
-                browserButton(browser.isLoading ? "xmark" : "arrow.clockwise", label: browser.isLoading ? "停止加载" : "刷新网页") {
+                browserButton(browser.isLoading ? .close : .refresh, label: browser.isLoading ? "停止加载" : "刷新网页") {
                     if browser.isLoading { browser.stop() } else { browser.reload() }
                 }
                 .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 12))
             }
-            browserButton(browser.toolbarsCollapsed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+            browserButton(browser.toolbarsCollapsed ? .minimize : .maximize,
                           label: browser.toolbarsCollapsed ? "显示底部工具栏" : "收起底部工具栏") {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { browser.toggleToolbars() }
             }
@@ -229,15 +229,16 @@ struct BrowserView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("打开快捷入口：\(bookmark.title)")
                             .contextMenu {
-                                Button("从快捷入口移除", systemImage: "minus.circle") {
+                                Button {
                                     perform { try browser.store.setShortcut(id: bookmark.id, enabled: false) }
+                                } label: {
+                                    NagiIconLabel(title: "从快捷入口移除", icon: .circleMinus)
                                 }
                             }
                         }
                         Button { editingAddress = false; path.append(.bookmarks) } label: {
                             VStack(spacing: 9) {
-                                Image(systemName: "folder")
-                                    .font(.system(size: 25, weight: .regular))
+                                NagiIconView(.folder, size: 25)
                                     .frame(width: 52, height: 52)
                                     .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 14))
                                 Text("收藏夹").font(.caption)
@@ -260,15 +261,15 @@ struct BrowserView: View {
         // Seven equal slots keep + centered. The empty slot separates navigation
         // from page actions, without stretching the two groups independently.
         HStack(spacing: 0) {
-            toolbarButton("chevron.left", width: 11, height: 20, label: "后退") { browser.goBack() }
+            toolbarButton(.chevronLeft, width: 11, height: 20, label: "后退") { browser.goBack() }
                 .disabled(!canNavigateBack)
                 .frame(maxWidth: .infinity)
-            toolbarButton("chevron.right", width: 11, height: 20, label: "前进") { browser.goForward() }
+            toolbarButton(.chevronRight, width: 11, height: 20, label: "前进") { browser.goForward() }
                 .disabled(!browser.canGoForward || browser.showingHome)
                 .frame(maxWidth: .infinity)
             Color.clear.frame(width: 44, height: 44)
                 .frame(maxWidth: .infinity).accessibilityHidden(true)
-            toolbarButton("plus", width: 22, height: 22, label: "新建标签页") { editingAddress = false; onNewTab() }
+            toolbarButton(.plus, width: 22, height: 22, label: "新建标签页") { editingAddress = false; onNewTab() }
                 .frame(maxWidth: .infinity)
             Button(action: onShowTabs) {
                 ZStack {
@@ -282,8 +283,8 @@ struct BrowserView: View {
             .frame(maxWidth: .infinity)
             Button { editingAddress = false; browser.openVideoAnalysis() } label: {
                 ZStack {
-                    Image(systemName: "viewfinder").font(.system(size: 24, weight: .regular))
-                    Image(systemName: "play.fill").font(.system(size: 9))
+                    NagiIconView(.scan, size: 24)
+                    NagiIconView(.play, size: 9)
                 }.frame(width: 24, height: 24)
                 .frame(width: 44, height: 44).contentShape(Rectangle())
                 .foregroundStyle(browser.hasVideoCandidate ? NagiStyle.accent : Color.white)
@@ -291,7 +292,7 @@ struct BrowserView: View {
             .disabled(browser.showingHome || browser.isLoading || browser.isPreparingNativePlayback)
             .accessibilityLabel("分析网页视频")
             .frame(maxWidth: .infinity)
-            toolbarButton("line.3.horizontal", width: 22, height: 16, label: "打开浏览器菜单") {
+            toolbarButton(.menu, width: 22, height: 16, label: "打开浏览器菜单") {
                 editingAddress = false
                 showingMenu = true
             }
@@ -308,15 +309,13 @@ struct BrowserView: View {
         browser.showingHome ? browser.hasPage : browser.canGoBack
     }
 
-    private func toolbarIcon(_ name: String, width: CGFloat, height: CGFloat) -> some View {
-        Image(systemName: name).resizable().scaledToFit()
-            .fontWeight(.regular).symbolRenderingMode(.monochrome)
-            .frame(width: width, height: height)
+    private func toolbarIcon(_ icon: NagiIcon, width: CGFloat, height: CGFloat) -> some View {
+        NagiIconView(icon, width: width, height: height)
             .frame(width: 24, height: 24)
             .accessibilityHidden(true)
     }
 
-    private func toolbarButton(_ icon: String, width: CGFloat, height: CGFloat, label: String,
+    private func toolbarButton(_ icon: NagiIcon, width: CGFloat, height: CGFloat, label: String,
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             toolbarIcon(icon, width: width, height: height)
@@ -333,31 +332,33 @@ struct BrowserView: View {
     private var browserMenu: some View {
         let hasCurrentPage = !browser.showingHome && browser.url != nil
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 6), spacing: 0) {
-            menuButton("house", title: "主页", label: "回到主页", action: .home).disabled(!hasCurrentPage)
-            menuButton(currentBookmark == nil ? "star" : "star.fill",
+            menuButton(.house, title: "主页", label: "回到主页", action: .home).disabled(!hasCurrentPage)
+            menuButton(.star,
                        title: currentBookmark == nil ? "收藏网页" : "取消收藏",
-                       label: currentBookmark == nil ? "收藏当前网页" : "取消收藏", action: .bookmark)
+                       label: currentBookmark == nil ? "收藏当前网页" : "取消收藏", action: .bookmark,
+                       isActive: currentBookmark != nil)
                 .disabled(!hasCurrentPage)
-            menuButton(currentBookmark?.isShortcut == true ? "bookmark.fill" : "bookmark",
+            menuButton(.bookmark,
                        title: currentBookmark?.isShortcut == true ? "移除快捷" : "快捷入口",
-                       label: currentBookmark?.isShortcut == true ? "移除快捷入口" : "设为快捷入口", action: .shortcut)
+                       label: currentBookmark?.isShortcut == true ? "移除快捷入口" : "设为快捷入口", action: .shortcut,
+                       isActive: currentBookmark?.isShortcut == true)
                 .disabled(!hasCurrentPage)
-            menuButton("folder", label: "收藏夹", action: .bookmarks)
-            menuButton("clock.arrow.circlepath", label: "历史记录", action: .history)
-            menuButton("gearshape", label: "设置", action: .settings)
+            menuButton(.folder, label: "收藏夹", action: .bookmarks)
+            menuButton(.history, label: "历史记录", action: .history)
+            menuButton(.settings, label: "设置", action: .settings)
         }
         .padding(.horizontal, 8).padding(.top, 20).padding(.bottom, 8)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    private func menuButton(_ icon: String, title: String? = nil, label: String, action: BrowserMenuAction) -> some View {
+    private func menuButton(_ icon: NagiIcon, title: String? = nil, label: String,
+                            action: BrowserMenuAction, isActive: Bool = false) -> some View {
         Button {
             pendingMenuAction = action
             showingMenu = false
         } label: {
             VStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 22, weight: .regular))
-                    .frame(height: 26)
+                NagiIconView(icon, size: 22).frame(height: 26)
                 Text(title ?? label).font(.caption).minimumScaleFactor(0.85).multilineTextAlignment(.center)
                     .lineLimit(2).frame(height: 34, alignment: .top)
             }
@@ -365,7 +366,7 @@ struct BrowserView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
+        .foregroundStyle(isActive ? NagiStyle.accent : .white)
         .modifier(BrowserMenuAvailability())
         .accessibilityLabel(label)
     }
@@ -405,8 +406,8 @@ struct BrowserView: View {
     private func perform(_ action: () throws -> Void) {
         do { try action() } catch { browser.alertMessage = "无法保存更改，请稍后重试。" }
     }
-    private func browserButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).frame(width: 44, height: 44) }
+    private func browserButton(_ icon: NagiIcon, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { NagiIconView(icon).frame(width: 44, height: 44) }
             .accessibilityLabel(label)
     }
 }
