@@ -66,7 +66,7 @@ struct RootView: View {
                 MiniPlayerOverlay(session: mini, library: library)
             }
         }
-        .fullScreenCover(item: $library.expandedMiniPlayer) { session in
+        .fullScreenCover(item: $library.expandedMiniPlayer, onDismiss: library.finishOnlinePlaybackDismissal) { session in
             PlaybackView(miniPlayer: session, library: library, onShake: {})
         }
     }

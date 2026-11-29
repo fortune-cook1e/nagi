@@ -35,6 +35,7 @@ final class PlaybackModel {
     private var seekGeneration = 0
     private var resumeRevision = 0
     private var pendingSeekResume = false
+    @ObservationIgnored var onPlaybackStarted: (() -> Void)?
     @ObservationIgnored var onSaveProgress: ((Double, Double) -> Void)?
 
     convenience init(video: VideoFile, history: PlaybackHistory) {
@@ -97,8 +98,10 @@ final class PlaybackModel {
                     startedWebPlayback = false
                 }
                 if source.localVideo == nil && !startedWebPlayback && !isSwitchingQuality {
-                    if player.timeControlStatus == .playing { startedWebPlayback = true }
-                    else if player.rate > 0 && ContinuousClock.now >= startupDeadline {
+                    if player.timeControlStatus == .playing {
+                        startedWebPlayback = true
+                        onPlaybackStarted?()
+                    } else if player.rate > 0 && ContinuousClock.now >= startupDeadline {
                         pause()
                         errorMessage = "网页视频加载超时，请返回网页继续播放。"
                         return

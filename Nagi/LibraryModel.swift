@@ -15,7 +15,8 @@ final class LibraryModel {
     let vault = PrivateVault()
     let history = PlaybackHistory()
     let timepoints = VideoTimepointStore()
-    let online = OnlineVideoStore()
+    let online: OnlineVideoStore
+    @ObservationIgnored var recoveringOnlineID: UUID?
     var showingOnline = false
     var onlineSession: WebPlaybackSession?
     var miniPlayer: MiniPlayerSession?
@@ -47,7 +48,10 @@ final class LibraryModel {
     var isImporting: Bool { activeImports > 0 }
     var displayedVideos: [VideoFile] { showingPrivate ? (vault.isUnlocked ? privateVideos : []) : videos }
 
-    init(directory: URL = .documentsDirectory) { store = VideoFileStore(directory: directory) }
+    init(directory: URL = .documentsDirectory, online: OnlineVideoStore = OnlineVideoStore()) {
+        store = VideoFileStore(directory: directory)
+        self.online = online
+    }
 
     func startMiniPlayer(playback: PlaybackModel, updateOnlineID: UUID? = nil) {
         guard !playback.source.isPrivate else { return }

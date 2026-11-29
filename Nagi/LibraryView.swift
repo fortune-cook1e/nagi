@@ -89,8 +89,7 @@ struct LibraryView: View {
             get: { library.currentVideo != nil || library.onlineSession != nil },
             set: { if !$0 { library.currentVideo = nil; library.onlineSession = nil } }
         ), onDismiss: {
-            library.failedOnlineID = library.pendingOnlineFailureID
-            library.pendingOnlineFailureID = nil
+            library.finishOnlinePlaybackDismissal()
         }) {
             if let video = library.currentVideo {
                 PlaybackView(video: video, library: library, onShake: shake)
@@ -145,8 +144,7 @@ struct LibraryView: View {
         }
         .alert("暂时无法播放", isPresented: Binding(get: { library.failedOnlineID != nil }, set: { if !$0 { library.failedOnlineID = nil } })) {
             if let id = library.failedOnlineID {
-                Button("重试") { library.failedOnlineID = nil; library.playOnline(id) }
-                Button("刷新") { library.requestSourceRefresh(id, resumePlayback: true) }
+                Button("重试") { library.retryOnline(id) }
             }
             Button("取消", role: .cancel) { library.failedOnlineID = nil }
         } message: { Text("链接可能已失效、需要登录或网络暂不可用。收藏记录仍然保留。") }

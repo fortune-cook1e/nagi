@@ -5,6 +5,94 @@ import WebKit
 
 @MainActor
 final class OnlineVideoTests: XCTestCase {
+    func testExplicitRetryTriesTheSavedAddressBeforeRequestingSourceRefresh() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root.appendingPathComponent("online"))
+        let video = try add(store)
+        let library = LibraryModel(directory: root, online: store)
+        var attempts = 0
+        library.playOnline(video.id, prepare: { _ in throw URLError(.badServerResponse) })
+        try await waitForRefreshCondition { library.failedOnlineID != nil }
+        XCTAssertNil(library.sourceRefreshRequest, "An ordinary first play still asks before refreshing")
+        library.retryOnline(video.id, prepare: { id in
+            XCTAssertEqual(id, video.id)
+            attempts += 1
+            throw URLError(.badServerResponse)
+        })
+        try await waitForRefreshCondition { library.sourceRefreshRequest != nil }
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(library.sourceRefreshRequest?.videoID, video.id)
+        XCTAssertEqual(library.sourceRefreshRequest?.resumePlayback, true)
+        XCTAssertNil(library.failedOnlineID)
+        XCTAssertNil(library.onlineSession)
+        XCTAssertEqual(store.item(video.id, unlocked: false), video)
+        library.cancelSourceRefresh()
+    }
+
+    func testRetryThatStartsPlayingDoesNotRefreshOrKeepALatentRecovery() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root.appendingPathComponent("online"))
+        let video = try add(store)
+        let library = LibraryModel(directory: root, online: store)
+        let source = PlaybackSource(webURL: video.mediaURL, title: video.title, asset: AVURLAsset(url: video.mediaURL),
+            startPosition: video.position, pageURL: video.pageURL, savedVideoID: video.id, savedTimepointKey: video.timepointKey)
+        library.retryOnline(video.id, prepare: { _ in source })
+        try await waitForRefreshCondition { library.onlineSession != nil }
+        XCTAssertNil(library.sourceRefreshRequest)
+        XCTAssertEqual(library.recoveringOnlineID, video.id)
+        library.markOnlinePlaybackStarted(video.id)
+        XCTAssertNil(library.recoveringOnlineID)
+        library.pendingOnlineFailureID = video.id
+        library.finishOnlinePlaybackDismissal()
+        XCTAssertEqual(library.failedOnlineID, video.id, "A later failure must ask again, not silently refresh forever")
+        XCTAssertNil(library.sourceRefreshRequest)
+    }
+
+    func testRetryStartupFailureRefreshesOnlyAfterThePlayerDismisses() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root.appendingPathComponent("online"))
+        let video = try add(store)
+        let library = LibraryModel(directory: root, online: store)
+        library.retryOnline(video.id, prepare: { _ in
+            PlaybackSource(webURL: video.mediaURL, title: video.title, asset: AVURLAsset(url: video.mediaURL),
+                startPosition: video.position, pageURL: video.pageURL, savedVideoID: video.id)
+        })
+        try await waitForRefreshCondition { library.onlineSession != nil }
+        library.pendingOnlineFailureID = video.id
+        XCTAssertNil(library.sourceRefreshRequest)
+        library.onlineSession = nil
+        library.finishOnlinePlaybackDismissal()
+        XCTAssertEqual(library.sourceRefreshRequest?.videoID, video.id)
+        XCTAssertEqual(library.sourceRefreshRequest?.resumePlayback, true)
+        XCTAssertNil(library.pendingOnlineFailureID)
+        XCTAssertNil(library.recoveringOnlineID)
+        XCTAssertNil(library.failedOnlineID)
+        library.cancelSourceRefresh()
+    }
+
+    func testCancelledRetryCannotRefreshAfterALateNetworkFailure() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OnlineVideoStore(root: root.appendingPathComponent("online"))
+        let video = try add(store)
+        let library = LibraryModel(directory: root, online: store)
+        var pending: CheckedContinuation<PlaybackSource, Error>?
+        library.retryOnline(video.id, prepare: { _ in
+            try await withCheckedThrowingContinuation { pending = $0 }
+        })
+        try await waitForRefreshCondition { pending != nil }
+        library.cancelOnlinePreparation()
+        pending?.resume(throwing: URLError(.timedOut))
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertNil(library.sourceRefreshRequest)
+        XCTAssertNil(library.failedOnlineID)
+        XCTAssertNil(library.recoveringOnlineID)
+        XCTAssertEqual(store.item(video.id, unlocked: false), video)
+    }
+
     func testRefreshAutomaticallyUpdatesAndReturnsTheSavedPlaybackIdentity() async throws {
         let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

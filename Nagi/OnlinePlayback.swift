@@ -35,8 +35,32 @@ extension LibraryModel {
     }
     func cancelOnlinePreparation() {
         onlineTask?.cancel(); onlineTask = nil; onlineRequestID = nil; loadingOnlineID = nil
+        recoveringOnlineID = nil
     }
-    func playOnline(_ id: UUID) {
+    func retryOnline(_ id: UUID, prepare: (@MainActor (UUID) async throws -> PlaybackSource)? = nil) {
+        failedOnlineID = nil
+        playOnline(id, refreshOnFailure: true, prepare: prepare)
+    }
+
+    func beginOnlineRecovery(_ id: UUID) { recoveringOnlineID = id }
+
+    func markOnlinePlaybackStarted(_ id: UUID) {
+        if recoveringOnlineID == id { recoveringOnlineID = nil }
+    }
+
+    func finishOnlinePlaybackDismissal() {
+        let failed = pendingOnlineFailureID
+        pendingOnlineFailureID = nil
+        let refresh = failed != nil && failed == recoveringOnlineID
+        recoveringOnlineID = nil
+        if let failed {
+            if refresh { requestSourceRefresh(failed, resumePlayback: true) }
+            else { failedOnlineID = failed }
+        }
+    }
+
+    func playOnline(_ id: UUID, refreshOnFailure: Bool = false,
+                    prepare: (@MainActor (UUID) async throws -> PlaybackSource)? = nil) {
         cancelOnlinePreparation()
         guard online.item(id, unlocked: vault.isUnlocked) != nil else { return }
         let requestID = UUID()
@@ -46,12 +70,19 @@ extension LibraryModel {
             guard let self else { return }
             defer { if onlineRequestID == requestID { loadingOnlineID = nil; onlineTask = nil; onlineRequestID = nil } }
             do {
-                let source = try await prepareOnlineSource(id)
+                let source: PlaybackSource
+                if let prepare { source = try await prepare(id) }
+                else { source = try await prepareOnlineSource(id) }
                 try Task.checkCancellation()
                 guard onlineRequestID == requestID else { return }
+                if refreshOnFailure { beginOnlineRecovery(id) }
                 onlineSession = WebPlaybackSession(id: UUID(), source: source)
             } catch is CancellationError { }
-            catch { if !Task.isCancelled { failedOnlineID = id } }
+            catch {
+                guard !Task.isCancelled, onlineRequestID == requestID else { return }
+                if refreshOnFailure { requestSourceRefresh(id, resumePlayback: true) }
+                else { failedOnlineID = id }
+            }
         }
     }
     func prepareOnlineSource(_ id: UUID) async throws -> PlaybackSource {

@@ -202,6 +202,9 @@ struct PlaybackView: View {
                     try? library.online.saveProgress(id, position: position, duration: duration, unlocked: library.vault.isUnlocked)
                 }
             }
+            if let id = session.source.savedVideoID {
+                session.onPlaybackStarted = { [weak library = library] in library?.markOnlinePlaybackStarted(id) }
+            }
             session.isAppActive = scenePhase == .active
             await session.run()
         }
@@ -336,10 +339,15 @@ struct PlaybackView: View {
         }
         .alert("暂时无法播放", isPresented: Binding(get: { playlistFailureID != nil }, set: { if !$0 { playlistFailureID = nil } })) {
             if let id = playlistFailureID {
-                Button("刷新") { playlistFailureID = nil; library.requestSourceRefresh(id, resumePlayback: true); close() }
+                Button("重试") {
+                    playlistFailureID = nil
+                    if let video = library.online.item(id, unlocked: library.vault.isUnlocked) {
+                        selectOnline(video, refreshOnFailure: true)
+                    }
+                }
             }
             Button("取消", role: .cancel) { playlistFailureID = nil }
-        } message: { Text("收藏记录仍然保留，可以刷新播放来源。") }
+        } message: { Text("收藏记录仍然保留。") }
         .overlay {
             if scenePhase != .active && playback.source.isPrivate {
                 Color.black.ignoresSafeArea().overlay(Image(systemName: "lock.fill").font(.largeTitle))
@@ -705,7 +713,7 @@ struct PlaybackView: View {
         replaceSource(PlaybackSource(video: video))
     }
 
-    private func selectOnline(_ video: OnlineVideo) {
+    private func selectOnline(_ video: OnlineVideo, refreshOnFailure: Bool = false) {
         guard scenePhase == .active, selectingOnlineID == nil else { return }
         if playback.source.savedVideoID == video.id { menu = nil; return }
         selectingOnlineID = video.id
@@ -717,8 +725,13 @@ struct PlaybackView: View {
                 let source = try await library.prepareOnlineSource(video.id)
                 try Task.checkCancellation()
                 guard scenePhase == .active, selectionID == requestID else { return }
+                if refreshOnFailure { library.beginOnlineRecovery(video.id) }
                 replaceSource(source)
-            } catch { if !Task.isCancelled { playlistFailureID = video.id } }
+            } catch {
+                guard !Task.isCancelled, selectionID == requestID else { return }
+                if refreshOnFailure { library.requestSourceRefresh(video.id, resumePlayback: true); close() }
+                else { playlistFailureID = video.id }
+            }
         }
     }
 
