@@ -56,11 +56,21 @@ enum NagiIcon: CaseIterable {
     case wifiOff
     case close
 
-    // System tab bars extract the UIImage and ignore SwiftUI frame modifiers.
-    var tabBarImage: UIImage {
-        let size = CGSize(width: 24, height: 24)
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            UIImage(named: assetName)?.draw(in: CGRect(origin: .zero, size: size))
+    // Native controls may extract the UIImage and ignore SwiftUI sizing modifiers.
+    var tabBarImage: UIImage { nativeImage(size: 24) }
+
+    func nativeImage(size: CGFloat) -> UIImage {
+        let target = CGSize(width: size, height: size)
+        return UIGraphicsImageRenderer(size: target).image { _ in
+            guard let source = UIImage(named: assetName) else { return }
+            let scale = min(target.width / source.size.width, target.height / source.size.height)
+            let fitted = CGSize(width: source.size.width * scale, height: source.size.height * scale)
+            source.draw(in: CGRect(
+                x: (target.width - fitted.width) / 2,
+                y: (target.height - fitted.height) / 2,
+                width: fitted.width,
+                height: fitted.height
+            ))
         }.withRenderingMode(.alwaysTemplate)
     }
 
@@ -154,11 +164,14 @@ struct NagiIconLabel: View {
     let icon: NagiIcon
     var size: CGFloat = 18
 
+    var nativeImage: UIImage { icon.nativeImage(size: size) }
+
     var body: some View {
         Label {
             Text(title)
         } icon: {
-            NagiIconView(icon, size: size)
+            Image(uiImage: nativeImage)
+                .renderingMode(.template)
         }
     }
 }

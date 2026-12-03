@@ -13,4 +13,16 @@ final class IconRenderingTests: XCTestCase {
             XCTAssertNotNil(image.cgImage)
         }
     }
+    @MainActor
+    func testNativeActionLabelsUseSmallSquareTemplateImages() {
+        for icon in [NagiIcon.trash, .lock, .lockKeyholeOpen, .globe, .refresh, .undo, .chevronLeft, .list, .listTree] {
+            for size: CGFloat in [16, 18, 22] {
+                let label = NagiIconLabel(title: "Action", icon: icon, size: size)
+                XCTAssertEqual(label.nativeImage.size, CGSize(width: size, height: size))
+                XCTAssertEqual(label.nativeImage.renderingMode, .alwaysTemplate)
+                XCTAssertNotNil(label.nativeImage.cgImage)
+            }
+        }
+    }
+
 }

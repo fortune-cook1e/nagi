@@ -4,6 +4,7 @@ struct BrowserCollectionView: View {
     let store: BrowserStore
     let showingHistory: Bool
     let onOpen: (URL) -> Void
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var draft: BookmarkDraft?
     @State private var confirmingClear = false
@@ -36,22 +37,8 @@ struct BrowserCollectionView: View {
         .background(NagiStyle.background)
         .navigationTitle(showingHistory ? "历史记录" : "收藏")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            if showingHistory {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { confirmingClear = true } label: { NagiIconView(.trash) }
-                        .disabled(store.history.isEmpty).accessibilityLabel("清空历史记录")
-                }
-            } else {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { perform { try store.setBookmarkGrouping(!store.groupsBookmarksByDomain) } } label: {
-                        NagiIconView(store.groupsBookmarksByDomain ? .list : .listTree)
-                    }
-                    .accessibilityLabel(store.groupsBookmarksByDomain ? "切换普通列表" : "按网站分组")
-                    .accessibilityValue(store.groupsBookmarksByDomain ? "网站分组" : "普通列表")
-                }
-            }
-        }
+        .navigationBarBackButtonHidden()
+        .toolbar { navigationButtons }
         .confirmationDialog("清空历史记录？", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("清空", role: .destructive) { perform { try store.clearHistory() } }
             Button("取消", role: .cancel) {}
@@ -72,6 +59,48 @@ struct BrowserCollectionView: View {
         .alert("无法保存更改", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
             Button("知道了", role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
+    }
+
+    @ToolbarContentBuilder
+    private var navigationButtons: some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            backButtonItem.sharedBackgroundVisibility(.hidden)
+            actionButtonItem.sharedBackgroundVisibility(.hidden)
+        } else {
+            backButtonItem
+            actionButtonItem
+        }
+    }
+
+    private var backButtonItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button { dismiss() } label: {
+                Image(uiImage: NagiIcon.chevronLeft.nativeImage(size: 22))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .accessibilityLabel("返回浏览器")
+        }
+    }
+
+    private var actionButtonItem: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                if showingHistory { confirmingClear = true }
+                else { perform { try store.setBookmarkGrouping(!store.groupsBookmarksByDomain) } }
+            } label: {
+                Image(uiImage: (showingHistory ? NagiIcon.trash : store.groupsBookmarksByDomain ? .list : .listTree).nativeImage(size: 22))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(!showingHistory && store.groupsBookmarksByDomain ? NagiStyle.accent : .white)
+            .disabled(showingHistory && store.history.isEmpty)
+            .accessibilityLabel(showingHistory ? "清空历史记录" : store.groupsBookmarksByDomain ? "切换普通列表" : "按网站分组")
+            .accessibilityValue(showingHistory ? "" : store.groupsBookmarksByDomain ? "网站分组" : "普通列表")
+        }
     }
 
     private var groupedBookmarkRows: some View {
