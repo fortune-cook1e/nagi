@@ -1,9 +1,8 @@
 # Current handoff
 
-Replace this snapshot after a non-trivial task or interruption; Git holds history.
-Verify the checkout before relying on it. Keep personal data out.
-
-- **Task:** fix oversized Phosphor images in the system tab bar after local asset import.
-- **Completed:** tab items now use explicit 24×24 pt template UIImages through `NagiIcon.tabBarImage`; ordinary SwiftUI icons retain their vector rendering and existing frames. Preserved the 52-asset Phosphor subset and unrelated changes.
-- **Regression:** an independent simulator executable reproduced both raw tab images at 256×256 pt before the fix (failed), then verified 24×24 pt and template tinting after the fix (passed). Added `IconRenderingTests` for the same contract.
-- **Verification:** final simulator Debug build and installation to Nagi Online QA succeeded without resetting data; diff whitespace check passes. The targeted XCTest attempt remains blocked by the existing read-only `videoAnalysis` mutation at `VideoFileStoreTests.swift:2131`, so XCTest did not run.
+- **Task:** fix manga image taps changing the reading position, with user-authorized real-iPhone installation and Mirroring acceptance.
+- **Observed:** on the original phone build, tapping a long strip mid-scroll revealed controls and moved content into a black region. The user authorized overwrite installation while retaining app data.
+- **Fix:** separate observed page progress from explicit seek commands. A stable vertical-reader subtree ignores toolbar-only updates. Observe visible page frames without binding them back to scroll position; only initial restore, explicit progress adjustment and scroll-to-top issue scroll commands. Preserve chapter-end navigation and per-image zoom. MangaChapter is Sendable; view equality is nonisolated for Swift 6.
+- **Verification:** ten MangaTests passed, including observation-versus-seek regression. Final physical-device build succeeded using existing signing. Final overwrite installation succeeded. Through iPhone Mirroring, checked taps at long-strip positions, repeated show/hide taps and scroll-then-tap; visible panel boundaries remained stable and the earlier black-region jump did not recur. Progress adjustment was explored and led to the final one-way geometry observation change; exhaustive slider/page/zoom acceptance was not performed. No personal screenshots or page identifiers saved in the repository.
+- **Simulator:** prior isolation version was built and installed; final geometry version passed simulator tests. The user's iPhone contains the final geometry version.
+- **Submission:** user requested separate commits. Code split into native icon/toolbar fixes, playback touch behavior, browser model/navigation, manga data/loading and manga reading/library UI. Documentation is committed separately. Final cumulative suite passed 178 tests with zero failures. Physical-device installation and acceptance evidence above remain applicable.
