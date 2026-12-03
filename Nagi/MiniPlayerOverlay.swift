@@ -39,9 +39,13 @@ struct MiniPlayerOverlay: View {
             ZStack(alignment: .bottom) {
                 MiniPlayerSurface(player: session.playback.player)
                     .frame(width: clampedWidth, height: height)
+                    .onTapGesture {
+                        controlsVisible.toggle()
+                        if controlsVisible { controlsRevision = UUID() }
+                    }
                 if controlsVisible {
                     Color.black.opacity(0.35)
-                        .frame(width: clampedWidth, height: height)
+                        .frame(width: clampedWidth, height: height).allowsHitTesting(false)
                     overlayControls
                         .frame(width: clampedWidth, height: height)
                 }
@@ -81,10 +85,7 @@ struct MiniPlayerOverlay: View {
                     }
                     .onEnded { _ in pinchStartWidth = nil }
             )
-            .onTapGesture {
-                controlsVisible.toggle()
-                if controlsVisible { controlsRevision = UUID() }
-            }
+
         }
         .ignoresSafeArea()
         .task(id: session.id) {
@@ -98,17 +99,17 @@ struct MiniPlayerOverlay: View {
             aspectRatio = size.width / size.height
         }
         .task(id: controlsRevision) {
-            guard controlsVisible, session.playback.isPlaying else { return }
+            guard controlsVisible else { return }
             let revision = controlsRevision
             do {
                 try await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled, revision == controlsRevision, session.playback.isPlaying else { return }
+                guard !Task.isCancelled, revision == controlsRevision else { return }
                 controlsVisible = false
             } catch { }
         }
         .onChange(of: session.playback.isPlaying) { _, playing in
             if playing && controlsVisible { controlsRevision = UUID() }
-            else if !playing { controlsVisible = true }
+            else if !playing { controlsVisible = true; controlsRevision = UUID() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { session.playback.pause() }
@@ -124,6 +125,18 @@ struct MiniPlayerOverlay: View {
         guard let size = session.playback.player.currentItem?.presentationSize,
               size.width > 0, size.height > 0 else { return }
         aspectRatio = size.width / size.height
+    }
+
+    private func miniSkipButton(_ icon: NagiIcon, seconds: Double, label: String) -> some View {
+        Button {
+            _ = session.playback.skip(by: seconds)
+            controlsRevision = UUID()
+        } label: {
+            NagiIconView(icon, size: 21).frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .disabled(!session.playback.isReady || session.playback.errorMessage != nil || session.playback.isSwitchingQuality)
+        .accessibilityLabel(label)
     }
 
     private var overlayControls: some View {
@@ -147,6 +160,11 @@ struct MiniPlayerOverlay: View {
                 .padding(4)
                 Spacer()
             }
+            HStack {
+                miniSkipButton(.rewind, seconds: -10, label: "后退 10 秒")
+                Spacer(minLength: 0)
+                miniSkipButton(.fastForward, seconds: 10, label: "快进 10 秒")
+            }.padding(.horizontal, 8)
             Button {
                 session.playback.togglePlayback()
                 controlsRevision = UUID()

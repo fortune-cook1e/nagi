@@ -35,6 +35,7 @@ final class PlaybackModel {
     private var seekGeneration = 0
     private var resumeRevision = 0
     private var pendingSeekResume = false
+    private var scrubWasPlaying = false
     @ObservationIgnored var onPlaybackStarted: (() -> Void)?
     @ObservationIgnored var onSaveProgress: ((Double, Double) -> Void)?
 
@@ -176,6 +177,9 @@ final class PlaybackModel {
     func beginScrubbing() {
         guard !isSwitchingQuality else { return }
         seekGeneration += 1
+        scrubWasPlaying = isPlaying || player.rate > 0 || pendingSeekResume
+        player.pause()
+        isPlaying = false
         pendingSeekResume = false
         isScrubbing = true
     }
@@ -183,7 +187,7 @@ final class PlaybackModel {
     func finishScrubbing(at selectedTime: Double? = nil) {
         guard !isSwitchingQuality else { return }
         guard isReady, isAppActive, errorMessage == nil else { isScrubbing = false; return }
-        seek(to: selectedTime ?? position, resumeAfterSeek: true)
+        seek(to: selectedTime ?? position, resumeAfterSeek: isScrubbing ? scrubWasPlaying : (isPlaying || player.rate > 0))
     }
 
     func seek(to seconds: Double, resumeAfterSeek: Bool = false) {
@@ -220,6 +224,7 @@ final class PlaybackModel {
     }
 
     func pause() {
+        scrubWasPlaying = false
         resumeRevision += 1
         pendingSeekResume = false
         temporarilyFast = false

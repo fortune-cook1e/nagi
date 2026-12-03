@@ -923,7 +923,7 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(playback.position, 75)
         player.completeSeek(true)
         try await waitForPreview { !playback.isScrubbing }
-        XCTAssertTrue(playback.isPlaying)
+        XCTAssertFalse(playback.isPlaying)
     }
 
     func testScrubCompletionResumesAtTheSelectedSpeed() async throws {
@@ -937,6 +937,8 @@ final class VideoFileStoreTests: XCTestCase {
         playback.duration = 100
         playback.position = 35
         playback.setSpeed(1.5)
+        playback.play()
+        playback.beginScrubbing()
         playback.finishScrubbing()
         XCTAssertEqual(player.rate, 0)
         player.completeSeek(true)
@@ -2530,7 +2532,7 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(selections.count, 1)
         XCTAssertEqual(events.values.first, "begin")
         XCTAssertEqual(events.values.last, "end")
-        XCTAssertGreaterThan(slider.value, 60)
+        XCTAssertEqual(slider.value, 100 * 70 / 269, accuracy: 3)
     }
 
     func testTrackTouchCommitsItsOwnValueEvenWithAnUnchangedBinding() {
@@ -2565,9 +2567,11 @@ final class VideoFileStoreTests: XCTestCase {
         touch.position = CGPoint(x: slider.bounds.midX, y: slider.bounds.midY)
 
         XCTAssertTrue(slider.beginTracking(touch, with: nil))
-        XCTAssertEqual(slider.value, 50, accuracy: 0.1)
+        XCTAssertEqual(slider.value, 10, accuracy: 0.1)
+        XCTAssertTrue(events.values.isEmpty)
         slider.endTracking(touch, with: nil)
-        XCTAssertEqual(events.values, ["begin", "change", "change", "end"])
+        XCTAssertEqual(slider.value, 50, accuracy: 0.1)
+        XCTAssertEqual(events.values, ["begin", "change", "end"])
     }
 
     func testProgressCanDragFromTrackAndClampAtBothEnds() {
@@ -2578,8 +2582,12 @@ final class VideoFileStoreTests: XCTestCase {
         let touch = SliderTouch()
         touch.position = CGPoint(x: 220, y: 14)
         XCTAssertTrue(slider.beginTracking(touch, with: nil))
-        XCTAssertGreaterThan(slider.value, 60)
-        touch.position.x = 400
+        XCTAssertEqual(slider.value, 10)
+        touch.position.x = 250
+        XCTAssertTrue(slider.continueTracking(touch, with: nil))
+        XCTAssertGreaterThan(slider.value, 19)
+        XCTAssertLessThan(slider.value, 23)
+        touch.position.x = 600
         XCTAssertTrue(slider.continueTracking(touch, with: nil))
         XCTAssertEqual(slider.value, 100)
         touch.position.x = -100

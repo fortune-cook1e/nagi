@@ -73,6 +73,7 @@ final class ProgressSlider: UISlider {
     var onSelectTimepoints: (([VideoTimepoint]) -> Void)?
     private let markerLayer = CAShapeLayer()
     private var touchOrigin = CGPoint.zero
+    private var initialValue: Float = 0
     private var pendingTimepoints: [VideoTimepoint]?
     private var editingStarted = false
 
@@ -133,12 +134,10 @@ final class ProgressSlider: UISlider {
         isInteracting = true
         isHighlighted = true
         touchOrigin = touch.location(in: self)
+        initialValue = value
         pendingTimepoints = markerGroups.min { abs(markerX($0) - touchOrigin.x) < abs(markerX($1) - touchOrigin.x) }
         if let points = pendingTimepoints, abs(markerX(points) - touchOrigin.x) > 12 { pendingTimepoints = nil }
-        editingStarted = pendingTimepoints == nil
-        if !editingStarted { return true }
-        sendActions(for: .editingDidBegin)
-        updateProgress(at: touch.location(in: self))
+        editingStarted = false
         return true
     }
 
@@ -151,29 +150,25 @@ final class ProgressSlider: UISlider {
             editingStarted = true
             sendActions(for: .editingDidBegin)
         }
-        updateProgress(at: point)
+        updateProgress(at: point, relative: true)
         return true
     }
 
     override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
         guard isInteracting else { return }
-        if !editingStarted, let touch {
-            let point = touch.location(in: self)
-            if hypot(point.x - touchOrigin.x, point.y - touchOrigin.y) > 5 {
-                pendingTimepoints = nil
-                editingStarted = true
-                sendActions(for: .editingDidBegin)
-            }
-        }
-        if let points = pendingTimepoints, !editingStarted {
+        let point = touch?.location(in: self) ?? touchOrigin
+        let dragged = editingStarted || hypot(point.x - touchOrigin.x, point.y - touchOrigin.y) > 5
+        if let points = pendingTimepoints, !dragged {
             pendingTimepoints = nil
             isInteracting = false
             isHighlighted = false
             onSelectTimepoints?(points)
             return
         }
-        if let touch { updateProgress(at: touch.location(in: self)) }
+        if !editingStarted { sendActions(for: .editingDidBegin) }
+        updateProgress(at: point, relative: dragged)
         sendActions(for: .editingDidEnd)
+        pendingTimepoints = nil
         isInteracting = false
         isHighlighted = false
         editingStarted = false
@@ -188,13 +183,18 @@ final class ProgressSlider: UISlider {
         isHighlighted = false
     }
 
-    private func updateProgress(at point: CGPoint) {
+    private func updateProgress(at point: CGPoint, relative: Bool) {
         let track = trackRect(forBounds: bounds)
         let start = thumbRect(forBounds: bounds, trackRect: track, value: minimumValue).midX
         let end = thumbRect(forBounds: bounds, trackRect: track, value: maximumValue).midX
         guard end > start else { return }
-        let fraction = Float(min(max((point.x - start) / (end - start), 0), 1))
-        setValue(minimumValue + fraction * (maximumValue - minimumValue), animated: false)
+        let target: Float
+        if relative {
+            target = initialValue + Float((point.x - touchOrigin.x) / (end - start)) * (maximumValue - minimumValue)
+        } else {
+            target = minimumValue + Float((point.x - start) / (end - start)) * (maximumValue - minimumValue)
+        }
+        setValue(min(max(target, minimumValue), maximumValue), animated: false)
         sendActions(for: .valueChanged)
     }
 
