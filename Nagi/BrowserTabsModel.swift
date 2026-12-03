@@ -17,21 +17,46 @@ final class BrowserTabsModel {
     @ObservationIgnored private var sourceRefreshReserved = false
     @ObservationIgnored private var snapshotTokens: [UUID: UUID] = [:]
 
-    var current: BrowserModel? { pages[session.selectedID] }
+    private(set) var launchHome: Bool
+    private var pendingHomeURL: URL?
+    private let homePage: BrowserModel
+    var current: BrowserModel? { launchHome ? homePage : pages[session.selectedID] }
     var canAddTab: Bool { session.tabs.count < 10 && current?.nativeSession == nil }
 
-    init(store: BrowserStore = BrowserStore(), session: BrowserTabSession = BrowserTabSession()) {
+    init(store: BrowserStore = BrowserStore(), session: BrowserTabSession = BrowserTabSession(), startsAtHome: Bool = false) {
+        self.launchHome = startsAtHome
         self.store = store
         self.session = session
+        self.homePage = BrowserModel(store: store)
+        for tab in session.tabs {
+            if let data = session.previewData(for: tab.id), let image = UIImage(data: data) { previews[tab.id] = image }
+        }
     }
 
     func setActive(_ active: Bool) {
+        if self.active && !active { capturePreview() }
         self.active = active
-        if active && !showingOverview { ensureCurrent() }
+        homePage.setActive(active && launchHome)
+        if active && !showingOverview {
+            if !launchHome { ensureCurrent() }
+            homePage.setActive(launchHome)
+        }
         updateActivity()
     }
 
+    func openMangaSource(_ url: URL) {
+        launchHome = false
+        homePage.setActive(false)
+        ensureCurrent()
+        showingOverview = false
+        setActive(true)
+        if let tab = session.tabs.first(where: { $0.url == url }) { select(tab.id) }
+        else { current?.open(url) }
+    }
+
     func openOnlineSource(_ video: OnlineVideo) {
+        launchHome = false
+        homePage.setActive(false)
         showingOverview = false
         notice = nil
         setActive(true)
@@ -117,7 +142,18 @@ final class BrowserTabsModel {
         updateActivity()
     }
 
+    func openFromHome(_ url: URL) {
+        if launchHome {
+            if let blank = session.tabs.first(where: { $0.url == nil }) { select(blank.id) }
+            else if canAddTab { add() }
+            else { pendingHomeURL = url; showOverview(); return }
+        }
+        current?.open(url)
+    }
+
     func select(_ id: UUID) {
+        launchHome = false
+        homePage.setActive(false)
         guard current?.nativeSession == nil else { return }
         if id != session.selectedID { capturePreview() }
         current?.setActive(false)
@@ -125,10 +161,16 @@ final class BrowserTabsModel {
         showingOverview = false
         prunePages()
         if active { ensureCurrent() }
+        if let url = pendingHomeURL {
+            pendingHomeURL = nil
+            current?.open(url)
+        }
         updateActivity()
     }
 
     func add() {
+        launchHome = false
+        homePage.setActive(false)
         guard current?.nativeSession == nil else { return }
         guard session.tabs.count < 10 else { notice = "标签页已满，请先关闭一个。"; return }
         capturePreview()
@@ -157,8 +199,6 @@ final class BrowserTabsModel {
     }
 
     func handleMemoryWarning() {
-        snapshotTokens.removeAll()
-        previews.removeAll()
         session.releaseBackgroundPages()
         prunePages()
     }
@@ -182,7 +222,9 @@ final class BrowserTabsModel {
     private func configurePage(_ page: BrowserModel, id: UUID) {
         page.onStateChanged = { [weak self] page in
             guard let self, pages[id] === page else { return }
+            let previousURL = session.tabs.first(where: { $0.id == id })?.url
             session.update(id: id, url: page.addressURL, title: page.title)
+            if previousURL != page.addressURL { previews.removeValue(forKey: id) }
             if page.showingHome {
                 snapshotTokens.removeValue(forKey: id)
                 previews.removeValue(forKey: id)
@@ -215,16 +257,15 @@ final class BrowserTabsModel {
     private func prunePages() {
         let keep = Set(session.residentIDs)
         for id in Array(pages.keys) where !keep.contains(id) {
-            snapshotTokens.removeValue(forKey: id)
             pages.removeValue(forKey: id)?.dispose()
         }
     }
 
-    private func capturePreview() {
+    func capturePreview() {
         let id = session.selectedID
         guard let page = pages[id], !page.showingHome, page.webView.window != nil,
               page.webView.bounds.width > 0, page.webView.bounds.height > 0 else { return }
-        let url = page.addressURL
+        guard let url = page.addressURL else { return }
         let token = UUID()
         snapshotTokens[id] = token
         let config = WKSnapshotConfiguration()
@@ -232,11 +273,14 @@ final class BrowserTabsModel {
         config.rect = CGRect(origin: .zero, size: CGSize(width: page.webView.bounds.width,
             height: min(page.webView.bounds.height, page.webView.bounds.width * 0.9)))
         config.afterScreenUpdates = false
-        page.webView.takeSnapshot(with: config) { [weak self, weak page] image, _ in
-            guard let self, let page, snapshotTokens[id] == token, pages[id] === page,
-                  page.addressURL == url, !page.showingHome else { return }
+        page.webView.takeSnapshot(with: config) { [weak self] image, _ in
+            guard let self, snapshotTokens[id] == token,
+                  session.tabs.contains(where: { $0.id == id && $0.url == url }) else { return }
             snapshotTokens.removeValue(forKey: id)
-            if let image { previews[id] = image }
+            if let image {
+                previews[id] = image
+                if let data = image.jpegData(compressionQuality: 0.65) { try? session.savePreview(data, for: id, url: url) }
+            }
         }
     }
 }

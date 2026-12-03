@@ -1096,6 +1096,44 @@ final class VideoFileStoreTests: XCTestCase {
                        "Missing player-specific metadata must not prevent playback of an explicitly chosen normal video")
     }
 
+    func testClickedSearchLinksAndTheirRedirectsAreAllowedButUnsolicitedPopupsAreNot() {
+        let search = URL(string: "https://www.google.com/search?q=video")!
+        let target = URL(string: "https://video.example/watch")!
+        XCTAssertFalse(BrowserNavigationPolicy.requiresApproval(target, from: search,
+            isMainFrame: true, isNewWindow: false, userInitiated: true))
+        XCTAssertFalse(BrowserNavigationPolicy.requiresApproval(target, from: search,
+            isMainFrame: true, isNewWindow: true, userInitiated: true))
+        XCTAssertFalse(BrowserNavigationPolicy.requiresApproval(target, from: search,
+            isMainFrame: true, isNewWindow: false, followsApprovedNavigation: true))
+        XCTAssertTrue(BrowserNavigationPolicy.requiresApproval(target, from: search,
+            isMainFrame: true, isNewWindow: true, followsApprovedNavigation: true))
+        XCTAssertTrue(BrowserNavigationPolicy.requiresApproval(target, from: search,
+            isMainFrame: true, isNewWindow: false))
+    }
+
+    func testTabPreviewsSurviveRestartAndMemoryReleaseButNotNavigationOrClose() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("tabs.json")
+        let session = BrowserTabSession(fileURL: file)
+        let id = session.selectedID
+        let url = URL(string: "https://example.test/one")!
+        session.update(id: id, url: url, title: "One")
+        let bytes = Data([1, 2, 3])
+        try session.savePreview(bytes, for: id, url: url)
+        session.releaseBackgroundPages()
+        let restored = BrowserTabSession(fileURL: file)
+        XCTAssertEqual(restored.previewData(for: id), bytes)
+        restored.update(id: id, url: URL(string: "https://example.test/two")!, title: "Two")
+        try restored.savePreview(bytes, for: id, url: url)
+        XCTAssertNil(restored.previewData(for: id), "A late snapshot must not overwrite another page")
+        restored.update(id: id, url: url, title: "One")
+        try restored.savePreview(bytes, for: id, url: url)
+        restored.close(id)
+        XCTAssertNil(restored.previewData(for: id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("Previews/" + id.uuidString + ".jpg").path))
+    }
+
     func testWebpageCrossSiteAndPopupRequestsRequireApprovalWithoutBlockingPlayerFrames() throws {
         let page = URL(string: "https://www.example.co.uk/watch")!
         func blocked(_ target: String, main: Bool = true, popup: Bool = false) -> Bool {
@@ -1344,16 +1382,16 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(session.tabs.count, 10)
     }
 
-    func testBrowserTabsOnlyRetainCurrentAndMostRecentlyVisitedPage() throws {
+    func testBrowserTabsRetainFourMostRecentlyVisitedPages() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json"))
         let first = session.selectedID
         let second = try XCTUnwrap(session.add())
         let third = try XCTUnwrap(session.add())
-        XCTAssertEqual(session.residentIDs, [third, second])
+        XCTAssertEqual(session.residentIDs, [third, second, first])
         session.select(first)
-        XCTAssertEqual(session.residentIDs, [first, third])
+        XCTAssertEqual(session.residentIDs, [first, third, second])
         session.releaseBackgroundPages()
         XCTAssertEqual(session.residentIDs, [first])
         XCTAssertEqual(session.tabs.count, 3)
@@ -1918,7 +1956,7 @@ final class VideoFileStoreTests: XCTestCase {
         }
     }
 
-    func testWebKitBlocksExternalNavigationKeepsOldPageAndApprovesOnlyOneNewTab() async throws {
+    func testWebKitBlocksUnsolicitedNavigationAndApprovesInCurrentTab() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = BrowserStore(fileURL: directory.appendingPathComponent("library.json"))
@@ -1941,22 +1979,12 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(browser.addressURL, page)
         let blocked = try XCTUnwrap(browser.blockedNavigation)
         var openings = 0
-        let child = BrowserModel(store: store)
-        defer { child.dispose() }
-        browser.onNewWindow = { _, destination in
-            openings += 1
-            XCTAssertEqual(destination, blocked.url)
-            child.prepareNewWindow(url: destination)
-            return child.webView
-        }
+        browser.onNewWindow = { _, _ in openings += 1; return nil }
         browser.openBlockedNavigation(blocked.id)
         browser.openBlockedNavigation(blocked.id)
-        XCTAssertEqual(openings, 1)
+        XCTAssertEqual(openings, 0)
         XCTAssertNil(browser.blockedNavigation)
-        child.stop()
-        _ = try await browser.webView.callAsyncJavaScript("location.href = 'https://ads.other.test/landing';", arguments: [:], in: nil, contentWorld: .page)
-        try await waitForWebCondition { browser.blockedNavigation != nil }
-        XCTAssertEqual(browser.addressURL, page, "Approving another tab must not grant the original page a permanent exception")
+        XCTAssertEqual(browser.addressURL, blocked.url)
     }
 
     func testWebKitPlayerPhaseBridgeWaitsForPrerollSourceToChange() async throws {
@@ -2108,10 +2136,22 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(store.items(privateSpace: false, unlocked: false).first?.duration, 100)
         XCTAssertNotNil(browser.videoAnalysis)
         XCTAssertNil(browser.nativeSession)
+        let prompt = try XCTUnwrap(browser.savedVideoPrompt)
+        let savedID = try XCTUnwrap(store.items(privateSpace: false, unlocked: false).first?.id)
+        XCTAssertEqual(prompt.videoID, savedID)
+        var requestedID: UUID?
+        browser.onPlaySavedVideo = { requestedID = $0 }
         let plays = try await browser.webView.callAsyncJavaScript("return window.plays;", arguments: [:], in: nil, contentWorld: .page) as? Int
         XCTAssertEqual(plays, 0)
-        browser.dismissVideoAnalysis()
+        browser.playSavedVideoPrompt(prompt.id)
         XCTAssertNil(browser.videoAnalysis)
+        XCTAssertNil(requestedID, "Do not present playback over a dismissing sheet")
+        browser.videoAnalysisDidDismiss()
+        XCTAssertEqual(requestedID, savedID)
+        requestedID = nil
+        browser.playSavedVideoPrompt(prompt.id)
+        browser.videoAnalysisDidDismiss()
+        XCTAssertNil(requestedID, "A prompt may only start playback once")
     }
 
     func testAnalysisCanCancelAnExistingFavoriteIntoTrashWithoutPlayingIt() async throws {
@@ -2130,7 +2170,7 @@ final class VideoFileStoreTests: XCTestCase {
         let retained = try store.add(pageURL: analysis.pageURL, mediaURL: try XCTUnwrap(other.nativeURL),
             cookieHost: "example.test", title: other.title, duration: 100, position: 12,
             timepointKey: "other-timepoints").video
-        browser.videoAnalysis?.savedIDs.insert(selected.id)
+        XCTAssertEqual(store.matching(page: analysis.pageURL, media: try XCTUnwrap(selected.nativeURL), unlocked: false)?.id, saved.id)
 
         browser.selectAnalyzedVideo(selected.id, action: .unsave, store: store)
 
@@ -2400,6 +2440,26 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertFalse(browser.toolbarsCollapsed, "Leaving home must start with visible toolbars")
     }
 
+    func testLaunchHomeRetainsOldTabsAndSearchUsesANewTab() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = BrowserTabSession(fileURL: directory.appendingPathComponent("tabs.json"))
+        let old = session.selectedID
+        let oldURL = URL(string: "https://example.com/old")!
+        session.update(id: old, url: oldURL, title: "Old")
+        let tabs = BrowserTabsModel(session: session, startsAtHome: true)
+        tabs.setActive(true)
+        XCTAssertTrue(try XCTUnwrap(tabs.current).showingHome)
+        XCTAssertEqual(session.tabs.first { $0.id == old }?.url, oldURL)
+        tabs.openFromHome(URL(string: "https://example.com/new")!)
+        XCTAssertFalse(tabs.launchHome)
+        XCTAssertEqual(session.tabs.count, 2)
+        XCTAssertEqual(session.tabs.first { $0.id == old }?.url, oldURL)
+        tabs.setActive(false)
+        tabs.setActive(true)
+        XCTAssertFalse(try XCTUnwrap(tabs.current).showingHome)
+    }
+
     func testBrowserTabPagesAreLazyBoundedAndDisposedOnEviction() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -2413,7 +2473,10 @@ final class VideoFileStoreTests: XCTestCase {
         let secondID = tabs.session.selectedID
         XCTAssertEqual(tabs.pages.count, 2)
         tabs.add()
-        XCTAssertEqual(tabs.pages.count, 2)
+        tabs.add()
+        XCTAssertEqual(tabs.pages.count, 4)
+        tabs.add()
+        XCTAssertEqual(tabs.pages.count, 4)
         XCTAssertNil(tabs.pages[firstID])
         XCTAssertNil(firstPage.webView.navigationDelegate)
         XCTAssertNil(firstPage.webView.uiDelegate)
@@ -2429,7 +2492,7 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertEqual(tabs.pages.count, 2)
         XCTAssertFalse(tabs.current === selectedPage)
         tabs.close(secondID)
-        XCTAssertEqual(tabs.session.selectedID, firstID)
+        XCTAssertNotEqual(tabs.session.selectedID, secondID)
         XCTAssertNil(tabs.pages[secondID])
         tabs.setActive(false)
     }

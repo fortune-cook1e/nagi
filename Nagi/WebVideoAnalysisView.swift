@@ -56,6 +56,7 @@ struct WebVideoAnalysisView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { SavedVideoPromptView(browser: browser) }
         .foregroundStyle(.white)
         .background(NagiStyle.surface)
         .buttonStyle(.plain)
@@ -144,5 +145,33 @@ private struct WebVideoAnalysisRow: View {
                   (value == .save && saved) || (value == .unsave && !saved))
         .opacity(video.analysisRestriction == nil ? 1 : 0.35)
         .accessibilityLabel(label)
+    }
+}
+
+struct SavedVideoPromptView: View {
+    let browser: BrowserModel
+
+    var body: some View {
+        Group {
+            if let prompt = browser.savedVideoPrompt {
+                HStack {
+                    Text("已收藏").font(.subheadline)
+                    Spacer()
+                    Button("播放") { browser.playSavedVideoPrompt(prompt.id) }
+                        .font(.subheadline.weight(.medium)).foregroundStyle(NagiStyle.accent)
+                        .frame(minWidth: 60, minHeight: 44)
+                }
+                .padding(.leading, 16).padding(.trailing, 4)
+                .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("视频已收藏，可立即播放")
+            }
+        }
+        .task(id: browser.savedVideoPrompt?.id) {
+            guard let id = browser.savedVideoPrompt?.id else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            browser.dismissSavedVideoPrompt(id)
+        }
     }
 }

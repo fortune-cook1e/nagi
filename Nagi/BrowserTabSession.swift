@@ -58,12 +58,13 @@ final class BrowserTabSession {
     func select(_ id: UUID) {
         guard tabs.contains(where: { $0.id == id }) else { return }
         selectedID = id
-        residentIDs = Array(([id] + residentIDs.filter { $0 != id }).prefix(2))
+        residentIDs = Array(([id] + residentIDs.filter { $0 != id }).prefix(4))
         persist()
     }
 
     func close(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        removePreview(id)
         tabs.remove(at: index)
         residentIDs.removeAll { $0 == id }
         if tabs.isEmpty {
@@ -80,11 +81,32 @@ final class BrowserTabSession {
               url.map(BrowserAddress.isBrowsableURL) ?? true else { return }
         let updated = BrowserTab(id: id, url: url, title: url == nil ? "" : title)
         guard tabs[index] != updated else { return }
+        if tabs[index].url != url { removePreview(id) }
         tabs[index] = updated
         persist()
     }
 
     func releaseBackgroundPages() { residentIDs = [selectedID] }
+
+    func previewData(for id: UUID) -> Data? {
+        guard tabs.contains(where: { $0.id == id && $0.url != nil }),
+              let data = try? Data(contentsOf: previewURL(id)), data.count <= 2_000_000 else { return nil }
+        return data
+    }
+
+    func savePreview(_ data: Data, for id: UUID, url: URL) throws {
+        guard !preservesUnreadableFile, data.count <= 2_000_000,
+              tabs.contains(where: { $0.id == id && $0.url == url }) else { return }
+        let file = previewURL(id)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func previewURL(_ id: UUID) -> URL {
+        fileURL.deletingLastPathComponent().appendingPathComponent("Previews").appendingPathComponent(id.uuidString + ".jpg")
+    }
+
+    private func removePreview(_ id: UUID) { try? FileManager.default.removeItem(at: previewURL(id)) }
 
     private func persist() {
         guard !preservesUnreadableFile else { return }

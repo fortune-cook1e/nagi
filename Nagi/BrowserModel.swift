@@ -1,10 +1,16 @@
 import AVFoundation
 import Observation
 import WebKit
+import UIKit
 
 struct BlockedBrowserNavigation: Identifiable {
     let id = UUID()
     let url: URL
+}
+
+struct SavedOnlineVideoPrompt: Identifiable {
+    let id = UUID()
+    let videoID: UUID
 }
 
 @MainActor
@@ -51,6 +57,9 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         var failed = false
         let resumeOnFailure: Bool
     }
+    private(set) var savedVideoPrompt: SavedOnlineVideoPrompt?
+    @ObservationIgnored var onPlaySavedVideo: ((UUID) -> Void)?
+    @ObservationIgnored private var queuedSavedVideoID: UUID?
     var nativeSession: WebPlaybackSession?
     var updatingOnlineVideoID: UUID?
     var sourceRefreshTitle: String?
@@ -129,7 +138,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard BrowserAddress.isBrowsableURL(url) else { navigationNotice = "请输入 HTTPS 网页地址。"; return }
         loadPage(url)
     }
-    private func loadPage(_ url: URL) {
+    private func loadPage(_ url: URL, request: URLRequest? = nil) {
+        savedVideoPrompt = nil; queuedSavedVideoID = nil
         dismissVideoAnalysis()
         pendingUserURL = url
         blockedNavigation = nil
@@ -139,7 +149,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         showingHome = false
         navigationNotice = nil
         updateMediaState()
-        webView.load(URLRequest(url: url))
+        webView.load(request ?? URLRequest(url: url))
         onStateChanged?(self)
     }
     func goBack() {
@@ -160,6 +170,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         toolbarsCollapsed.toggle()
     }
     func goHome() {
+        savedVideoPrompt = nil; queuedSavedVideoID = nil
         dismissVideoAnalysis()
         downloadGesture = nil
         cancelPreparation()
@@ -181,7 +192,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     func stop() { webView.stopLoading(); syncState() }
     func setActive(_ active: Bool) {
         self.active = active
-        if !active { dismissVideoAnalysis() }
+        if !active { savedVideoPrompt = nil; queuedSavedVideoID = nil; dismissVideoAnalysis() }
         if !active { downloadGesture = nil }
         if !active { blockedNavigation = nil }
         if !active && nativeContext == nil { cancelPreparation() }
@@ -220,12 +231,23 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .cancel
         }
         if mainFrame && showingHome && pendingUserURL == nil { return .cancel }
+        let userInitiated = navigationAction.sourceFrame.isMainFrame &&
+            (navigationAction.navigationType == .linkActivated || navigationAction.navigationType == .formSubmitted ||
+             navigationAction.navigationType == .formResubmitted || navigationAction.navigationType == .backForward)
         let origin = pendingUserURL ?? navigationSiteURL ?? committedURL ?? originURL(for: navigationAction.sourceFrame)
         if BrowserNavigationPolicy.requiresApproval(destination, from: origin, isMainFrame: mainFrame,
-                                                     isNewWindow: navigationAction.targetFrame == nil) {
+                isNewWindow: navigationAction.targetFrame == nil, userInitiated: userInitiated,
+                followsApprovedNavigation: pendingUserURL != nil) {
             blockNavigation(to: destination, interruptedMainFrame: mainFrame && navigationAction.targetFrame != nil)
             return .cancel
         }
+        if navigationAction.targetFrame == nil {
+            // A clicked target=_blank link belongs to this tab unless the user
+            // explicitly chose the context menu's new-tab action.
+            loadPage(destination, request: navigationAction.request)
+            return .cancel
+        }
+        if userInitiated { pendingUserURL = destination; blockedNavigation = nil }
         if navigationAction.targetFrame?.isMainFrame == true {
             preservingPageAfterBlock = false
             requestedURL = destination
@@ -249,7 +271,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         if navigationResponse.isForMainFrame, let destination = navigationResponse.response.url,
            BrowserNavigationPolicy.requiresApproval(destination, from: pendingUserURL ?? navigationSiteURL ?? committedURL,
-                                                     isMainFrame: true, isNewWindow: false) {
+                                                     isMainFrame: true, isNewWindow: false, followsApprovedNavigation: pendingUserURL != nil) {
             blockNavigation(to: destination, interruptedMainFrame: true)
             return .cancel
         }
@@ -268,9 +290,26 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
                                                  recentDownloadGesture: hasDownloadGesture(for: navigationAction)) {
                 downloadGesture = nil
                 startDownload(navigationAction.request)
+            } else if navigationAction.navigationType == .linkActivated && navigationAction.sourceFrame.isMainFrame {
+                loadPage(destination, request: navigationAction.request)
             } else { blockNavigation(to: destination) }
         }
         return nil
+    }
+
+    func webView(_ webView: WKWebView, contextMenuConfigurationFor elementInfo: WKContextMenuElementInfo) async -> UIContextMenuConfiguration? {
+        guard let destination = elementInfo.linkURL, BrowserAddress.isBrowsableURL(destination) else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            UIMenu(children: [
+                UIAction(title: "打开") { [weak self] _ in self?.open(destination) },
+                UIAction(title: "在新标签页打开") { [weak self] _ in
+                    guard let self, active, nativeContext == nil else { return }
+                    let window = onNewWindow?(WKWebViewConfiguration(), destination)
+                    window?.load(URLRequest(url: destination))
+                },
+                UIAction(title: "复制链接") { _ in UIPasteboard.general.url = destination }
+            ])
+        }
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -324,9 +363,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             startDownload(URLRequest(url: blocked.url))
             return
         }
-        guard let window = onNewWindow?(WKWebViewConfiguration(), blocked.url) else { return }
         dismissBlockedNavigation(id)
-        window.load(URLRequest(url: blocked.url))
+        open(blocked.url)
     }
 
     // A manually approved destination gets a fresh tab before its single initial load.
@@ -346,6 +384,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         iconTask?.cancel()
         onStateChanged = nil
         onNewWindow = nil
+        onPlaySavedVideo = nil
+        savedVideoPrompt = nil; queuedSavedVideoID = nil
         active = false
         cancelPreparation()
         updateMediaState()
@@ -370,6 +410,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         return components.url
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        savedVideoPrompt = nil; queuedSavedVideoID = nil
         dismissVideoAnalysis()
         iconTask?.cancel()
         loadFailed = false
@@ -486,6 +527,11 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func videoAnalysisDidDismiss() {
+        if let id = queuedSavedVideoID {
+            queuedSavedVideoID = nil
+            if active && !showingHome { onPlaySavedVideo?(id) }
+            return
+        }
         if refreshCompletionPending {
             refreshCompletionPending = false
             onRefreshFinished?()
@@ -496,6 +542,20 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             queuedNativeSession = nil
             nativeSession = queued
         } else if videoAnalysis == nil { dismissVideoAnalysis() }
+    }
+
+    func dismissSavedVideoPrompt(_ id: UUID) {
+        guard savedVideoPrompt?.id == id else { return }
+        savedVideoPrompt = nil
+    }
+
+    func playSavedVideoPrompt(_ id: UUID) {
+        guard active, !showingHome, let prompt = savedVideoPrompt, prompt.id == id else { return }
+        savedVideoPrompt = nil
+        if videoAnalysis != nil {
+            dismissVideoAnalysis()
+            queuedSavedVideoID = prompt.videoID
+        } else { onPlaySavedVideo?(prompt.videoID) }
     }
 
     func automaticRefreshCandidate(for target: OnlineSourceRefreshTarget) -> WebVideoCandidate? {
@@ -528,6 +588,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             do {
                 try store.trash(saved.id, unlocked: false)
+                if savedVideoPrompt?.videoID == saved.id { savedVideoPrompt = nil }
                 videoAnalysis?.savedIDs.remove(id)
                 videoAnalysis?.errors[id] = nil
             } catch {
@@ -640,6 +701,7 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
                     return
                 }
                 if let cover, result.inserted { try? store.attachCover(cover, id: result.video.id, unlocked: false) }
+                savedVideoPrompt = SavedOnlineVideoPrompt(videoID: result.video.id)
                 videoAnalysis?.savedIDs.insert(video.candidate.id)
                 if let index = videoAnalysis?.videos.firstIndex(where: { $0.id == video.candidate.id }) {
                     var updated = fresh
