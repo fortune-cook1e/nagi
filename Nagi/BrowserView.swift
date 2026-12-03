@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 
 private enum BrowserDestination: Hashable { case bookmarks, history, settings }
-private enum BrowserMenuAction { case home, bookmark, shortcut, bookmarks, history, settings }
+private enum BrowserMenuAction { case home, bookmark, shortcut, bookmarks, history, settings, manga, refresh }
 
 struct BookmarkDraft: Identifiable {
     let id = UUID()
@@ -12,11 +12,20 @@ struct BookmarkDraft: Identifiable {
 }
 
 struct BrowserView: View {
+    @Environment(LibraryModel.self) private var library
+    @State private var mangaDraft: MangaDiscovery?
+    @State private var scanningManga = false
+    @State private var mangaTask: Task<Void, Never>?
+    @State private var mangaSavedID: UUID?
+    @State private var mangaReadID: UUID?
     let browser: BrowserModel
     let onlineVideos: OnlineVideoStore
     let tabCount: Int
+    var onOpenFromHome: ((URL) -> Void)?
     var onNewTab: () -> Void
     var onShowTabs: () -> Void
+    var onOpenVideos: () -> Void = {}
+    var hasPlayback = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var addressState = BrowserAddressBarState()
     @State private var path: [BrowserDestination] = []
@@ -82,9 +91,7 @@ struct BrowserView: View {
                             .padding(8).allowsHitTesting(false)
                     }
                 }
-                if !browser.toolbarsCollapsed {
-                    navigationBar.transition(.move(edge: .bottom))
-                }
+                navigationBar
             }
             .background(NagiStyle.background)
             .toolbar(.hidden, for: .navigationBar)
@@ -117,6 +124,9 @@ struct BrowserView: View {
                 .toolbar(.visible, for: .navigationBar)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if browser.videoAnalysis == nil { SavedVideoPromptView(browser: browser) }
+        }
         .onChange(of: browser.addressURL) { _, _ in synchronizeAddress() }
         .onChange(of: browser.showingHome) { _, home in
             if home { editingAddress = false }
@@ -140,9 +150,48 @@ struct BrowserView: View {
                 browser.dismissBlockedNavigation(id)
             } catch { }
         }
+        .sheet(item: $mangaDraft, onDismiss: {
+            if let id = mangaReadID {
+                mangaReadID = nil
+                library.showingManga = true
+                library.showingPrivate = false
+                library.mangaReadingID = id
+                onOpenVideos()
+            }
+        }) { draft in
+            MangaPreviewView(draft: draft, store: library.manga, onRead: { mangaReadID = $0 }, onSaved: { mangaSavedID = $0 })
+        }
+        .overlay(alignment: .bottom) {
+            if let id = mangaSavedID, mangaDraft == nil {
+                HStack {
+                    Text("已收藏")
+                    Spacer()
+                    Button("阅读") {
+                        mangaSavedID = nil
+                        library.showingManga = true
+                        library.showingPrivate = false
+                        library.mangaReadingID = id
+                        onOpenVideos()
+                    }
+                }
+                .padding(16).background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, 16).padding(.bottom, 70)
+            }
+        }
+        .task(id: mangaSavedID) {
+            guard let id = mangaSavedID else { return }
+            do { try await Task.sleep(for: .seconds(5)); if mangaSavedID == id { mangaSavedID = nil } } catch {}
+        }
+        .onChange(of: browser.url) { _, _ in mangaTask?.cancel(); scanningManga = false; mangaSavedID = nil }
+        .onDisappear { mangaTask?.cancel(); scanningManga = false }
+        .overlay {
+            if scanningManga {
+                ProgressView("识别章节中…").padding(20).background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
         .sheet(isPresented: $showingMenu, onDismiss: performMenuAction) {
             browserMenu
-                .presentationDetents([.height(126)])
+                .presentationDetents([.height(230)])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(NagiStyle.surface)
                 .preferredColorScheme(.dark)
@@ -193,17 +242,8 @@ struct BrowserView: View {
     private var addressBar: some View {
         HStack(spacing: 8) {
             addressInput
-            if addressState.showsRefresh && browser.hasPage && !editingAddress {
-                browserButton(browser.isLoading ? .close : .refresh, label: browser.isLoading ? "停止加载" : "刷新网页") {
-                    if browser.isLoading { browser.stop() } else { browser.reload() }
-                }
-                .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 12))
-            }
-            browserButton(browser.toolbarsCollapsed ? .minimize : .maximize,
-                          label: browser.toolbarsCollapsed ? "显示底部工具栏" : "收起底部工具栏") {
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { browser.toggleToolbars() }
-            }
-            .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 12))
+            videoEntry
+
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
@@ -255,21 +295,28 @@ struct BrowserView: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .background(NagiStyle.background)
+        .overlay(alignment: .topTrailing) { videoEntry.padding(.trailing, 16).padding(.top, 8) }
+    }
+
+    private var videoEntry: some View {
+        Button { editingAddress = false; onOpenVideos() } label: {
+            NagiIconView(hasPlayback ? .pictureInPicture : .squarePlay, size: 23)
+                .frame(width: 44, height: 44)
+                .overlay(alignment: .topTrailing) {
+                    if hasPlayback { Circle().fill(NagiStyle.accent).frame(width: 5, height: 5).padding(6) }
+                }
+        }
+        .foregroundStyle(hasPlayback ? NagiStyle.accent : .white)
+        .accessibilityLabel(hasPlayback ? "回到播放器" : "打开在线收藏")
     }
 
     private var navigationBar: some View {
-        // Seven equal slots keep + centered. The empty slot separates navigation
-        // from page actions, without stretching the two groups independently.
         HStack(spacing: 0) {
             toolbarButton(.chevronLeft, width: 11, height: 20, label: "后退") { browser.goBack() }
                 .disabled(!canNavigateBack)
                 .frame(maxWidth: .infinity)
             toolbarButton(.chevronRight, width: 11, height: 20, label: "前进") { browser.goForward() }
                 .disabled(!browser.canGoForward || browser.showingHome)
-                .frame(maxWidth: .infinity)
-            Color.clear.frame(width: 44, height: 44)
-                .frame(maxWidth: .infinity).accessibilityHidden(true)
-            toolbarButton(.plus, width: 22, height: 22, label: "新建标签页") { editingAddress = false; onNewTab() }
                 .frame(maxWidth: .infinity)
             Button(action: onShowTabs) {
                 ZStack {
@@ -331,7 +378,7 @@ struct BrowserView: View {
 
     private var browserMenu: some View {
         let hasCurrentPage = !browser.showingHome && browser.url != nil
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 6), spacing: 0) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 4), spacing: 12) {
             menuButton(.house, title: "主页", label: "回到主页", action: .home).disabled(!hasCurrentPage)
             menuButton(.star,
                        title: currentBookmark == nil ? "收藏网页" : "取消收藏",
@@ -345,7 +392,9 @@ struct BrowserView: View {
                 .disabled(!hasCurrentPage)
             menuButton(.folder, label: "收藏夹", action: .bookmarks)
             menuButton(.history, label: "历史记录", action: .history)
+            menuButton(.refresh, label: "刷新", action: .refresh).disabled(!hasCurrentPage)
             menuButton(.settings, label: "设置", action: .settings)
+            menuButton(.image, label: "收藏漫画", action: .manga).disabled(!hasCurrentPage || scanningManga)
         }
         .padding(.horizontal, 8).padding(.top, 20).padding(.bottom, 8)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -375,6 +424,20 @@ struct BrowserView: View {
         guard let action = pendingMenuAction else { return }
         pendingMenuAction = nil
         switch action {
+        case .manga:
+            mangaTask?.cancel()
+            scanningManga = true
+            mangaTask = Task {
+                defer { scanningManga = false }
+                do {
+                    let result = try await MangaScanner.scan(browser.webView)
+                    try Task.checkCancellation()
+                    mangaDraft = result
+                } catch {
+                    if !Task.isCancelled { browser.navigationNotice = "未能识别章节，请等待网页图片加载后重试。" }
+                }
+            }
+        case .refresh: browser.reload()
         case .home: browser.goHome(); editingAddress = false
         case .bookmarks: path.append(.bookmarks)
         case .history: path.append(.history)
@@ -401,7 +464,8 @@ struct BrowserView: View {
     private func open(_ url: URL) {
         editingAddress = false
         addressState.text = url.absoluteString
-        browser.open(url)
+        if let onOpenFromHome { onOpenFromHome(url) }
+        else { browser.open(url) }
     }
     private func perform(_ action: () throws -> Void) {
         do { try action() } catch { browser.alertMessage = "无法保存更改，请稍后重试。" }
@@ -414,8 +478,22 @@ struct BrowserView: View {
 
 private struct BrowserSurface: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(webView) }
+    func makeUIView(context: Context) -> WKWebView {
+        webView.scrollView.alwaysBounceVertical = true
+        let control = UIRefreshControl()
+        control.addTarget(context.coordinator, action: #selector(Coordinator.refresh), for: .valueChanged)
+        webView.scrollView.refreshControl = control
+        return webView
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if !view.isLoading { view.scrollView.refreshControl?.endRefreshing() }
+    }
+    final class Coordinator: NSObject {
+        weak var webView: WKWebView?
+        init(_ view: WKWebView) { webView = view }
+        @objc func refresh() { webView?.reload() }
+    }
 }
 
 private struct BrowserMenuAvailability: ViewModifier {

@@ -5,11 +5,13 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
     let library: LibraryModel
     var isActive = true
+    var onOpenBrowser: () -> Void = {}
     @State private var showingImporter = false
     @State private var showingSettings = false
     @State private var accessPurpose: PrivateAccessPurpose?
     @State private var accessSucceeded = false
     @State private var pendingMove: VideoFile?
+    @State private var pendingMangaMove: UUID?
     @State private var pendingOnlineMove: UUID?
     @State private var pendingTrash = false
     private var visibleLocal: [VideoFile] { library.showingOnline && !library.showingPrivate ? [] : library.displayedVideos }
@@ -19,13 +21,27 @@ struct LibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !library.showingPrivate {
-                Picker("视频来源", selection: Binding(get: { library.showingOnline }, set: { library.showingOnline = $0 })) {
-                    Text("本地").tag(false)
-                    Text("在线收藏").tag(true)
+            Picker("内容", selection: Binding(
+                get: {
+                    if library.showingManga { return 2 }
+                    if library.showingPrivate { return 0 }
+                    return library.showingOnline ? 1 : 0
+                },
+                set: { value in
+                    library.showingManga = value == 2
+                    if !library.showingPrivate { UserDefaults.standard.set(value, forKey: "library.category") }
+                    if !library.showingPrivate && value != 2 {
+                        library.showingOnline = value == 1
+                    }
                 }
-                .pickerStyle(.segmented).padding(.horizontal, 24).padding(.bottom, 16)
+            )) {
+                Text(library.showingPrivate ? "视频" : "本地视频").tag(0)
+                if !library.showingPrivate {
+                    Text("在线视频").tag(1)
+                }
+                Text("漫画").tag(2)
             }
+            .pickerStyle(.segmented).padding(.horizontal, 24).padding(.bottom, 16)
             if library.vault.enabled && library.vault.entryVisible && !library.showingPrivate {
                 Button { requestPrivate() } label: {
                     HStack {
@@ -39,7 +55,15 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 24).padding(.bottom, 12)
             }
-            if library.isLoading && listIsEmpty {
+            if library.showingManga {
+                MangaCollectionView(store: library.manga, library: library, onSource: {
+                    library.mangaSourceURL = $0; onOpenBrowser()
+                }, onEnablePrivate: {
+                    pendingMangaMove = $0
+                    accessSucceeded = false
+                    accessPurpose = library.vault.hasPIN ? .enable : .setup
+                })
+            } else if library.isLoading && listIsEmpty {
                 Spacer()
                 ProgressView().accessibilityLabel("正在读取视频")
                     .foregroundStyle(NagiStyle.secondary)
@@ -163,26 +187,20 @@ struct LibraryView: View {
                     .accessibilityLabel("私密空间")
             }
             Spacer()
-            Button {
-                showingImporter = true
-            } label: {
-                NagiIconView(.plus, size: 21)
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .disabled(library.isImporting)
-            .accessibilityLabel("导入 MP4 视频")
-            Button {
-                pendingTrash = true
-                accessSucceeded = false
-                accessPurpose = library.vault.hasPIN ? .trashUnlock : .trashSetup
-            } label: {
-                NagiIconView(.trash).frame(width: 44, height: 44)
-            }.foregroundStyle(.white).accessibilityLabel("回收站")
-            Button { showingSettings = true } label: {
-                NagiIconView(.slidersHorizontal).frame(width: 44, height: 44)
-            }.foregroundStyle(.white).accessibilityLabel("设置")
+            Button(action: onOpenBrowser) {
+                NagiIconView(.globe, size: 22).frame(width: 44, height: 44)
+            }.foregroundStyle(.white).accessibilityLabel("回到浏览器")
+            Menu {
+                Button("导入视频") { showingImporter = true }
+                Button("回收站") {
+                    pendingTrash = true
+                    accessSucceeded = false
+                    accessPurpose = library.vault.hasPIN ? .trashUnlock : .trashSetup
+                }
+                Button("设置") { showingSettings = true }
+            } label: { NagiIconView(.ellipsis).frame(width: 44, height: 44) }
+            .foregroundStyle(.white).accessibilityLabel("更多")
+
         }
         .padding(.horizontal, 24)
         .padding(.top, 8)
@@ -282,10 +300,14 @@ struct LibraryView: View {
             if succeeded { Task { await library.openTrash() } }
             return
         }
-        guard accessSucceeded else { pendingMove = nil; pendingOnlineMove = nil; library.suspendedPrivateVideo = nil; library.suspendedOnlineID = nil; return }
+        guard accessSucceeded else { pendingMangaMove = nil; pendingMove = nil; pendingOnlineMove = nil; library.suspendedPrivateVideo = nil; library.suspendedOnlineID = nil; return }
         accessSucceeded = false
         Task {
-            if let id = pendingOnlineMove {
+            if let id = pendingMangaMove {
+                pendingMangaMove = nil
+                do { try library.manga.move(id, privateSpace: true, unlocked: library.vault.isUnlocked) }
+                catch { library.errorMessage = "移入私密失败，请重试。" }
+            } else if let id = pendingOnlineMove {
                 pendingOnlineMove = nil; library.moveOnline(id)
             } else if let video = pendingMove {
                 pendingMove = nil

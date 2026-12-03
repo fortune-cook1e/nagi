@@ -7,20 +7,30 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection = Tab.videos
     @State private var library = LibraryModel()
-    @State private var browser = BrowserTabsModel()
+    @State private var browser = BrowserTabsModel(startsAtHome: true)
     @State private var sourceRefresh = OnlineSourceRefresh()
 
     var body: some View {
-        TabView(selection: $selection) {
-            LibraryView(library: library, isActive: selection == .videos)
-                .tabItem { Label { Text("视频") } icon: { Image(uiImage: NagiIcon.squarePlay.tabBarImage) } }
-                .tag(Tab.videos)
-            BrowserTabsView(tabs: browser, library: library)
-                .tabItem { Label { Text("浏览器") } icon: { Image(uiImage: NagiIcon.globe.tabBarImage) } }
-                .tag(Tab.browser)
+        ZStack {
+            LibraryView(library: library, isActive: selection == .videos, onOpenBrowser: {
+                library.closePrivate()
+                selection = .browser
+            })
+            .opacity(selection == .videos ? 1 : 0)
+            .allowsHitTesting(selection == .videos)
+            .accessibilityHidden(selection != .videos)
+            BrowserTabsView(tabs: browser, library: library, onOpenVideos: openVideos, onPlaySavedVideo: playSavedVideo)
+                .opacity(selection == .browser ? 1 : 0)
+                .allowsHitTesting(selection == .browser)
+                .accessibilityHidden(selection != .browser)
         }
-        .toolbarBackground(NagiStyle.background, for: .tabBar)
-        .toolbarBackground(.visible, for: .tabBar)
+        .environment(library)
+        .onChange(of: library.mangaSourceURL) { _, url in
+            guard let url else { return }
+            browser.openMangaSource(url)
+            selection = .browser
+            library.mangaSourceURL = nil
+        }
         .onAppear {
             let library = library
             browser.downloads.onComplete = { [weak library] url, filename in
@@ -39,7 +49,7 @@ struct RootView: View {
         .onChange(of: library.vault.generation) { _, _ in sourceRefresh.validateAccess() }
         .onChange(of: browser.session.selectedID) { _, _ in sourceRefresh.validateSelectedPage() }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { sourceRefresh.cancel() }
+            if phase != .active { sourceRefresh.cancel(); library.manga.pauseDownloads() }
             if phase != .active && library.showingTrash { library.closeTrash() }
             if phase == .background { library.closePrivate(preservePlayback: true) }
             if phase == .active { Task { await library.cleanupExpiredTrash() } }
@@ -47,6 +57,7 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             browser.handleMemoryWarning()
+            MangaReadingCache.shared.releaseImages()
         }
         .onOpenURL { url in
             selection = .videos
@@ -70,6 +81,22 @@ struct RootView: View {
             PlaybackView(miniPlayer: session, library: library, onShake: {})
         }
     }
+    private func openVideos() {
+        if library.mangaReadingID != nil { selection = .videos; return }
+        library.showingManga = false
+        library.showingOnline = true
+        selection = .videos
+        if library.miniPlayer != nil { library.expandMiniPlayer() }
+    }
+
+    private func playSavedVideo(_ id: UUID) {
+        library.showingManga = false
+        library.stopMiniPlayer()
+        library.showingOnline = true
+        selection = .videos
+        library.playOnline(id)
+    }
+
     private func beginSourceRefresh() {
         guard let request = library.sourceRefreshRequest else { sourceRefresh.cancel(); return }
         guard let video = library.online.item(request.videoID, unlocked: library.vault.isUnlocked), scenePhase == .active else {

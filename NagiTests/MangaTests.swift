@@ -153,6 +153,16 @@ import UIKit
         XCTAssertEqual(cache.ratio(key: "chapter-page"), 0.25)
     }
 
-
+    func testObservingReadingProgressDoesNotCreateASeekCommand() {
+        var navigation = MangaReadingNavigation(page: 1)
+        navigation.observe(2)
+        XCTAssertEqual(navigation.page, 2)
+        XCTAssertNil(navigation.seekPage)
+        navigation.seek(8)
+        XCTAssertEqual(navigation.seekPage, 8)
+        navigation.observe(3)
+        XCTAssertEqual(navigation.seekPage, 8)
+        XCTAssertEqual(navigation.page, 3)
+    }
 
 }

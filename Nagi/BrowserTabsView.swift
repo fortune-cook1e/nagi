@@ -3,6 +3,8 @@ import SwiftUI
 struct BrowserTabsView: View {
     let tabs: BrowserTabsModel
     let library: LibraryModel
+    var onOpenVideos: () -> Void = {}
+    var onPlaySavedVideo: (UUID) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var cardScale: CGFloat = 1
     @State private var cardRadius: CGFloat = 0
@@ -14,7 +16,7 @@ struct BrowserTabsView: View {
     var body: some View {
         ZStack {
             if let page = tabs.current {
-                BrowserTabPage(browser: page, tabs: tabs, library: library, onNewTab: requestNewTab)
+                BrowserTabPage(browser: page, tabs: tabs, library: library, onNewTab: requestNewTab, onOpenVideos: onOpenVideos, onPlaySavedVideo: onPlaySavedVideo)
                     .id(tabs.session.selectedID)
                     .transition(reduceMotion ? .opacity : .identity)
             } else { NagiStyle.background }
@@ -32,7 +34,11 @@ struct BrowserTabsView: View {
             tabTransitionID = nil
             resetTabTransition()
         }
-        .toolbar(tabs.current?.toolbarsCollapsed == true ? .hidden : .visible, for: .tabBar)
+        .task(id: tabs.current?.isLoading) {
+            guard tabs.current?.isLoading == false else { return }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            tabs.capturePreview()
+        }
         .fullScreenCover(isPresented: Binding(get: { tabs.showingOverview }, set: { if !$0 { tabs.dismissOverview() } }), onDismiss: {
             guard addingAfterOverview else { return }
             addingAfterOverview = false
@@ -167,9 +173,13 @@ private struct BrowserTabPage: View {
     let tabs: BrowserTabsModel
     let library: LibraryModel
     let onNewTab: () -> Void
+    let onOpenVideos: () -> Void
+    let onPlaySavedVideo: (UUID) -> Void
 
     var body: some View {
-        BrowserView(browser: browser, onlineVideos: library.online, tabCount: tabs.session.tabs.count, onNewTab: onNewTab, onShowTabs: tabs.showOverview)
+        BrowserView(browser: browser, onlineVideos: library.online, tabCount: tabs.session.tabs.count, onOpenFromHome: tabs.openFromHome, onNewTab: onNewTab, onShowTabs: tabs.showOverview, onOpenVideos: onOpenVideos, hasPlayback: library.miniPlayer != nil)
+            .onAppear { browser.onPlaySavedVideo = onPlaySavedVideo }
+            .onDisappear { browser.onPlaySavedVideo = nil }
             .fullScreenCover(item: Binding(get: { browser.nativeSession }, set: { browser.nativeSession = $0 }),
                              onDismiss: { browser.finishNativePlayback() }) { session in
                 PlaybackView(webSession: session, library: library, updateOnlineID: browser.updatingOnlineVideoID) { position, failed in

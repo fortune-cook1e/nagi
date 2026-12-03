@@ -13,11 +13,15 @@ struct MiniPlayerSession: Identifiable {
 final class LibraryModel {
     private let store: VideoFileStore
     let vault = PrivateVault()
+    let manga = MangaStore()
+    var showingManga = UserDefaults.standard.integer(forKey: "library.category") == 2
+    var mangaReadingID: UUID?
+    var mangaSourceURL: URL?
     let history = PlaybackHistory()
     let timepoints = VideoTimepointStore()
     let online: OnlineVideoStore
     @ObservationIgnored var recoveringOnlineID: UUID?
-    var showingOnline = false
+    var showingOnline = UserDefaults.standard.integer(forKey: "library.category") == 1
     var onlineSession: WebPlaybackSession?
     var miniPlayer: MiniPlayerSession?
     var expandedMiniPlayer: MiniPlayerSession?
@@ -214,6 +218,7 @@ final class LibraryModel {
         trashBusy = true
         defer { trashBusy = false }
         do {
+            try manga.purge(Set(manga.trashItems(unlocked: true).map(\.id)), unlocked: trashUnlocked)
             let report = try await store.emptyTrash()
             applyTrashCleanup(report)
             trashedVideos.removeAll { report.removedIDs.contains($0.id) }
@@ -226,6 +231,7 @@ final class LibraryModel {
 
     func cleanupExpiredTrash() async {
         do {
+            try manga.cleanup()
             let report = try await store.cleanupExpiredTrash()
             applyTrashCleanup(report)
             trashedVideos.removeAll { report.removedIDs.contains($0.id) }

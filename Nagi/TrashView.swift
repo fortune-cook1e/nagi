@@ -3,17 +3,19 @@ import SwiftUI
 private enum TrashConfirmation {
     case video(TrashedVideo)
     case online(OnlineVideo)
+    case manga(MangaChapter)
     case all(count: Int, bytes: Int64)
     var title: String {
-        switch self { case .video, .online: "永久删除这个视频？"; case .all: "清空回收站？" }
+        switch self { case .video, .online, .manga: "永久删除这个项目？"; case .all: "清空回收站？" }
     }
     var message: String {
         switch self {
         case .video(let item):
             "\(item.originalName) · \(ByteCountFormatter.string(fromByteCount: item.video.size, countStyle: .file))\n删除后无法恢复。"
+        case .manga(let item): "\(item.book) · \(item.title)\n删除后无法恢复。"
         case .online(let item): "\(item.title)\n收藏记录删除后无法恢复。"
         case .all(let count, let bytes):
-            "\(count) 个视频 · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))\n删除后无法恢复。"
+            "\(count) 个项目 · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))\n删除后无法恢复。"
         }
     }
 }
@@ -24,7 +26,8 @@ struct TrashView: View {
     @State private var confirmation: TrashConfirmation?
     private var bytes: Int64 { library.trashedVideos.reduce(0) { $0 + $1.video.size } }
     private var onlineItems: [OnlineVideo] { library.online.trashItems(unlocked: library.trashUnlocked && library.vault.isUnlocked) }
-    private var count: Int { library.trashedVideos.count + onlineItems.count }
+    private var mangaItems: [MangaChapter] { library.manga.trashItems(unlocked: library.trashUnlocked && library.vault.isUnlocked) }
+    private var count: Int { library.trashedVideos.count + onlineItems.count + mangaItems.count }
 
     var body: some View {
         NavigationStack {
@@ -32,7 +35,7 @@ struct TrashView: View {
                 if library.trashUnlocked && scenePhase == .active {
                     VStack(spacing: 0) {
                         HStack {
-                            Text("\(count) 个视频 · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
+                            Text("\(count) 个项目 · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
                             Spacer()
                             Text("保留 7 天")
                         }
@@ -62,6 +65,20 @@ struct TrashView: View {
                                         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
                                         .listRowBackground(NagiStyle.background)
                                         .listRowSeparatorTint(.white.opacity(0.08))
+                                }
+                                ForEach(mangaItems) { item in
+                                    VStack(alignment: .leading) {
+                                        Text(item.book)
+                                        Text(item.title).font(.caption).foregroundStyle(NagiStyle.secondary)
+                                    }
+                                    .listRowBackground(NagiStyle.background)
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                        Button(role: .destructive) { confirmation = .manga(item) } label: { NagiIconLabel(title: "删除", icon: .trash) }
+                                        Button {
+                                            do { try library.manga.restore(item.id, unlocked: library.trashUnlocked) }
+                                            catch { library.errorMessage = "恢复失败，请重试。" }
+                                        } label: { NagiIconLabel(title: "恢复", icon: .undo) }
+                                    }
                                 }
                                 ForEach(onlineItems) { item in
                                     OnlineVideoRow(video: item, store: library.online, footer: "剩余 \(item.remainingDays()) 天")
@@ -107,6 +124,9 @@ struct TrashView: View {
                 Task {
                     switch request {
                     case .video(let item): await library.permanentlyDelete(item)
+                    case .manga(let item):
+                        do { try library.manga.purge([item.id], unlocked: library.trashUnlocked) }
+                        catch { library.errorMessage = "删除失败，请重试。" }
                     case .online(let item): library.purgeOnline([item.id])
                     case .all: await library.emptyTrash()
                     }

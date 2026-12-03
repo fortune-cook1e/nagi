@@ -127,6 +127,13 @@ final class OnlineVideoStore {
         if !expired.isEmpty { try remove(expired) }
         return expired
     }
+    func coverBytes(trashed: Bool) -> Int64 {
+        records.filter { ($0.deletedAt != nil) == trashed }.reduce(0) { total, video in
+            let bytes = (try? coverURL(video.id).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            return total + Int64(bytes)
+        }
+    }
+
     func coverURL(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString + ".jpg") }
     func availableCoverURL(_ video: OnlineVideo) -> URL? {
         let url = coverURL(video.id)

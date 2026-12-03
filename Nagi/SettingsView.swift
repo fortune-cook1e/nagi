@@ -21,27 +21,21 @@ struct SettingsView: View {
                             Task { await refreshStorage() }
                         }
                     } else if let storageSummary {
-                        LabeledContent("视频总数", value: "\(storageSummary.count) 个")
-                        LabeledContent("视频占用空间", value: storageSummary.totalBytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: storageSummary.totalBytes, countStyle: .file))
-                        Button {
-                            pendingTrash = true
-                            accessSucceeded = false
-                            request = library.vault.hasPIN ? .trashUnlock : .trashSetup
+                        NavigationLink {
+                            Form {
+                                LabeledContent("本地视频", value: bytes(storageSummary.totalBytes))
+                                LabeledContent("漫画", value: bytes(library.manga.storedBytes(trash: false)))
+                                LabeledContent("封面缓存", value: bytes(library.manga.storedBytes(trash: false, covers: true) + library.online.coverBytes(trashed: false)))
+                                LabeledContent("回收站", value: bytes(storageSummary.trashBytes + library.online.coverBytes(trashed: true) + library.manga.storedBytes(trash: true) + library.manga.storedBytes(trash: true, covers: true)))
+                            }.navigationTitle("媒体占用").navigationBarTitleDisplayMode(.inline)
                         } label: {
-                            LabeledContent("回收站占用", value: storageSummary.trashBytes == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: storageSummary.trashBytes, countStyle: .file))
-                        }.foregroundStyle(.white)
-                        if storageSummary.systemTrashBytes > 0 {
-                            LabeledContent("系统最近删除", value: ByteCountFormatter.string(fromByteCount: storageSummary.systemTrashBytes, countStyle: .file))
-                            Text("在「文件 → 浏览 → 最近删除」中清理。这部分由系统管理，不在 Nagi 回收站内。")
-                                .font(.footnote).foregroundStyle(NagiStyle.secondary)
+                            LabeledContent("媒体占用", value: bytes(storageSummary.totalBytes + storageSummary.trashBytes + library.online.coverBytes(trashed: true) + library.manga.storedBytes(trash: false) + library.manga.storedBytes(trash: true) + library.manga.storedBytes(trash: false, covers: true) + library.manga.storedBytes(trash: true, covers: true)))
                         }
                     } else {
                         ProgressView("正在统计…")
                     }
                 } header: {
                     Text("存储空间")
-                } footer: {
-                    Text("普通与私密视频合计，回收站单独统计，不含程序和缓存。")
                 }
                 Section {
                     Toggle("启用私密空间", isOn: Binding(
@@ -60,17 +54,12 @@ struct SettingsView: View {
                     }
                 } header: {
                     Text("私密空间")
-                } footer: {
-                    Text("摇晃手机可显示或隐藏入口，不会打断播放。离开 App 后自动上锁。关闭功能保留私密视频，重新开启并验证后可继续访问。")
                 }
                 Section("本地视频") {
                     LabeledContent("视频目录", value: "我的 iPhone / Nagi")
-                    Text("支持本地 MP4。通过首页加号，或从「文件」分享至 Nagi 导入。")
-                        .foregroundStyle(NagiStyle.secondary)
+
                 }
-                Section {
-                    LabeledContent("Nagi", value: "离线播放器")
-                }
+
             }
             .scrollContentBackground(.hidden)
             .background(NagiStyle.background)
@@ -98,6 +87,8 @@ struct SettingsView: View {
         .fullScreenCover(isPresented: Binding(get: { library.showingTrash }, set: { if !$0 { library.closeTrash() } }),
                          onDismiss: library.closeTrash) { TrashView(library: library) }
     }
+
+    private func bytes(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
 
     private func refreshStorage() async {
         do {
