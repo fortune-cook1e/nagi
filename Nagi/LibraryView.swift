@@ -3,97 +3,116 @@ import UniformTypeIdentifiers
 
 struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(NagiTheme.self) private var theme
     let library: LibraryModel
+    let tabs: BrowserTabsModel
     var isActive = true
     var onOpenBrowser: () -> Void = {}
+    var onOpenBrowserURL: (URL) -> Void = { _ in }
+    var onNewBrowserTab: () -> Void = {}
+
+    @State private var pendingPresentationAction: (() -> Void)?
+    private var hubCategory: HubCategory { library.hubCategory }
+    @State private var mangaPresentation: MangaRoute?
+    private var showingMangaLibrary: Bool { mangaPresentation != nil }
     @State private var showingImporter = false
     @State private var showingSettings = false
+    @State private var showingSearch = false
+    @State private var showingStage = false
+    @State private var omniCollapsed = false
+    @State private var lastScrollY: CGFloat = 0
     @State private var accessPurpose: PrivateAccessPurpose?
     @State private var accessSucceeded = false
     @State private var pendingMove: VideoFile?
     @State private var pendingMangaMove: UUID?
     @State private var pendingOnlineMove: UUID?
     @State private var pendingTrash = false
-    private var visibleLocal: [VideoFile] { library.showingOnline && !library.showingPrivate ? [] : library.displayedVideos }
-    private var visibleOnline: [OnlineVideo] { library.showingOnline || library.showingPrivate ? library.displayedOnlineVideos : [] }
-    private var listIsEmpty: Bool { visibleLocal.isEmpty && visibleOnline.isEmpty }
+
+    private var currentCategory: HubCategory { hubCategory }
+
+    private var accessibleMangaChapters: [MangaChapter] {
+        library.manga.items(privateSpace: library.showingPrivate, unlocked: library.vault.isUnlocked)
+    }
+
+    private var mangaSeriesCount: Int {
+        Set(accessibleMangaChapters.map { $0.book + "·" + ($0.pageURL.host ?? "") }).count
+    }
+
+    private var fragmentCount: Int {
+        let local = library.showingPrivate ? library.displayedVideos : library.videos
+        let remote = library.online.items(privateSpace: library.showingPrivate, unlocked: library.vault.isUnlocked)
+        let allowed = !library.showingPrivate || library.vault.isUnlocked
+        let localCount = local.reduce(0) { $0 + library.timepoints.points(key: $1.timepointKey, allowed: allowed).count }
+        let remoteCount = remote.reduce(0) { $0 + library.timepoints.points(key: $1.timepointKey, allowed: allowed).count }
+        return localCount + remoteCount
+    }
+
+    private var resumeTarget: HubResumeTarget? {
+        HubResumeTarget.resolve(
+            category: .all,
+            localVideos: library.displayedVideos,
+            onlineVideos: library.displayedOnlineVideos,
+            mangaChapters: accessibleMangaChapters,
+            historyFraction: { library.history.fraction(for: $0) }
+        )
+    }
+
+    private var stageCount: Int {
+        tabs.session.tabs.count + (library.miniPlayer != nil ? 1 : 0) + (library.stageReadingID.flatMap { library.manga.item($0, unlocked: library.vault.isUnlocked) } != nil ? 1 : 0)
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Picker("内容", selection: Binding(
-                get: {
-                    if library.showingManga { return 2 }
-                    if library.showingPrivate { return 0 }
-                    return library.showingOnline ? 1 : 0
-                },
-                set: { value in
-                    library.showingManga = value == 2
-                    if !library.showingPrivate { UserDefaults.standard.set(value, forKey: "library.category") }
-                    if !library.showingPrivate && value != 2 {
-                        library.showingOnline = value == 1
-                    }
-                }
-            )) {
-                Text(library.showingPrivate ? "视频" : "本地视频").tag(0)
-                if !library.showingPrivate {
-                    Text("在线视频").tag(1)
-                }
-                Text("漫画").tag(2)
-            }
-            .pickerStyle(.segmented).padding(.horizontal, 24).padding(.bottom, 16)
-            if library.vault.enabled && library.vault.entryVisible && !library.showingPrivate {
-                Button { requestPrivate() } label: {
-                    HStack {
-                        NagiIconLabel(title: "私密空间", icon: .lock, size: 16)
-                        Spacer()
-                        NagiIconView(.chevronRight, size: 14)
-                    }
-                    .font(.subheadline)
-                    .padding(16)
-                    .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 12))
-                }
-                .padding(.horizontal, 24).padding(.bottom, 12)
-            }
-            if library.showingManga {
-                MangaCollectionView(store: library.manga, library: library, onSource: {
-                    library.mangaSourceURL = $0; onOpenBrowser()
-                }, onEnablePrivate: {
-                    pendingMangaMove = $0
-                    accessSucceeded = false
-                    accessPurpose = library.vault.hasPIN ? .enable : .setup
-                })
-            } else if library.isLoading && listIsEmpty {
-                Spacer()
-                ProgressView().accessibilityLabel("正在读取视频")
-                    .foregroundStyle(NagiStyle.secondary)
-                Spacer()
-            } else if listIsEmpty {
-                emptyLibrary
-            } else {
-                videoList
+        ZStack(alignment: .topTrailing) {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [theme.mood.ambientGlow, .clear],
+                        center: .center,
+                        startRadius: 10,
+                        endRadius: 180
+                    )
+                )
+                .frame(width: 340, height: 340)
+                .offset(x: 90, y: -110)
+                .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+
+                mainContent
             }
         }
         .background(NagiStyle.background)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if library.isImporting {
-                HStack(spacing: 10) {
-                    ProgressView()
-                    Text("导入中…")
-                        .font(.footnote)
-                }
-                .padding()
-                .frame(maxWidth: .infinity)
-                .background(NagiStyle.surface)
-                .accessibilityElement(children: .combine)
-            } else if let notice = library.notice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(NagiStyle.accent)
+        .overlay(alignment: .top) { NagiFeedbackView(feedback: library.feedback) }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 8) {
+                CollectionUndoView()
+                if library.isImporting {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("导入中…").font(.footnote)
+                    }
                     .padding(12)
                     .frame(maxWidth: .infinity)
-                    .background(NagiStyle.surface)
-                    .accessibilityAddTraits(.updatesFrequently)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.horizontal, 20)
+                    .accessibilityElement(children: .combine)
+                }
+
+                if !(library.showingManga && library.mangaDetailOpen) {
+                    ArcOmniBar(
+                        stageCount: stageCount,
+                        collapsed: omniCollapsed,
+                        onOpenStage: { showingStage = true },
+                        onOpenSearch: { showingSearch = true },
+                        onImportVideo: { showingImporter = true },
+                        onOpenBrowser: onOpenBrowser,
+                        onNewBrowserTab: onNewBrowserTab,
+                        onOpenFragments: { selectCategory(.fragments) },
+                        onOpenTrash: openTrash, onOpenSettings: { showingSettings = true }
+                    )
+                    .padding(.bottom, 6)
+                }
             }
         }
         .fileImporter(
@@ -114,6 +133,8 @@ struct LibraryView: View {
             set: { if !$0 { library.currentVideo = nil; library.onlineSession = nil } }
         ), onDismiss: {
             library.finishOnlinePlaybackDismissal()
+            library.playbackDismissedID = UUID()
+            if library.pendingOnlineFailureID == nil && library.sourceRefreshRequest == nil && library.failedOnlineID == nil { library.selectedTimepoint = nil }
         }) {
             if let video = library.currentVideo {
                 PlaybackView(video: video, library: library, onShake: shake)
@@ -125,6 +146,49 @@ struct LibraryView: View {
             get: { library.showingTrash && !showingSettings },
             set: { if !$0 { library.closeTrash() } }
         ), onDismiss: library.closeTrash) { TrashView(library: library) }
+        .fullScreenCover(isPresented: $showingStage, onDismiss: completePresentationAction) {
+            StageOverviewView(
+                tabs: tabs,
+                library: library,
+                onSelectTab: { id in
+                    pendingPresentationAction = { tabs.select(id); onOpenBrowser() }
+                },
+                onNewTab: {
+                    pendingPresentationAction = { onNewBrowserTab(); onOpenBrowser() }
+                },
+                onReadManga: { id in pendingPresentationAction = { openMangaReader(id) } },
+                onExpandMiniPlayer: {
+                    pendingPresentationAction = { library.expandMiniPlayer() }
+                }
+            )
+        }
+        .fullScreenCover(isPresented: $showingSearch, onDismiss: completePresentationAction) {
+            OmniCommandSheet(
+                library: library, tabs: tabs,
+                onActivate: { result in pendingPresentationAction = { activateSearch(result) } },
+                onOpenBrowserURL: { url in pendingPresentationAction = { onOpenBrowserURL(url) } },
+                onOpenBrowserHome: { pendingPresentationAction = onOpenBrowser },
+                onOpenFragments: { pendingPresentationAction = { selectCategory(.fragments) } },
+                onImport: { pendingPresentationAction = { showingImporter = true } },
+                onOpenSettings: { pendingPresentationAction = { showingSettings = true } }
+            )
+        }
+
+        .fullScreenCover(item: $mangaPresentation, onDismiss: completePresentationAction) { route in
+            MangaCollectionView(store: library.manga, library: library, onSource: { url in
+                pendingPresentationAction = { library.mangaSourceURL = url; onOpenBrowser() }
+                mangaPresentation = nil
+            }, onEnablePrivate: { id in
+                pendingPresentationAction = {
+                    pendingMangaMove = id; accessSucceeded = false
+                    accessPurpose = library.vault.hasPIN ? .enable : .setup
+                }
+                mangaPresentation = nil
+            }, initialRoute: route)
+        }
+        .onChange(of: library.mangaReadingID) { _, id in
+            if let id, !showingMangaLibrary { openMangaReader(id) }
+        }
         .sheet(isPresented: $showingSettings) { SettingsView(library: library) }
         .sheet(item: $accessPurpose, onDismiss: finishAccess) { purpose in
             PrivateAccessView(vault: library.vault, purpose: purpose) { accessSucceeded = true }
@@ -133,7 +197,7 @@ struct LibraryView: View {
         .overlay {
             if scenePhase != .active && (library.showingPrivate || library.currentVideo?.isPrivate == true || library.onlineSession?.source.isPrivate == true) {
                 NagiStyle.background.ignoresSafeArea()
-                    .overlay(NagiIconView(.lock, size: 34).foregroundStyle(NagiStyle.accent))
+                    .overlay(NagiIconView(.lock, size: 34).foregroundStyle(theme.mood.accent))
             }
         }
         .alert("操作未完成", isPresented: Binding(
@@ -170,115 +234,156 @@ struct LibraryView: View {
             if let id = library.failedOnlineID {
                 Button("重试") { library.retryOnline(id) }
             }
-            Button("取消", role: .cancel) { library.failedOnlineID = nil }
+            Button("取消", role: .cancel) { library.failedOnlineID = nil; library.selectedTimepoint = nil }
         } message: { Text("链接可能已失效、需要登录或网络暂不可用。收藏记录仍然保留。") }
     }
 
-    private var header: some View {
-        HStack(alignment: .center) {
-            if library.showingPrivate {
-                Button { library.showingPrivate = false } label: {
-                    NagiIconView(.chevronLeft).frame(width: 36, height: 44)
-                }.accessibilityLabel("返回普通视频")
-            }
-            if library.showingPrivate {
-                NagiIconView(.lock, size: 15)
-                    .foregroundStyle(NagiStyle.secondary)
-                    .accessibilityLabel("私密空间")
-            }
-            Spacer()
-            Button(action: onOpenBrowser) {
-                NagiIconView(.globe, size: 22).frame(width: 44, height: 44)
-            }.foregroundStyle(.white).accessibilityLabel("回到浏览器")
-            Menu {
-                Button("导入视频") { showingImporter = true }
-                Button("回收站") {
-                    pendingTrash = true
-                    accessSucceeded = false
-                    accessPurpose = library.vault.hasPIN ? .trashUnlock : .trashSetup
-                }
-                Button("设置") { showingSettings = true }
-            } label: { NagiIconView(.ellipsis).frame(width: 44, height: 44) }
-            .foregroundStyle(.white).accessibilityLabel("更多")
+    private var mainContent: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                    NagiHubHeader(
+                        showingPrivate: library.showingPrivate,
+                        vaultEnabled: library.vault.enabled,
+                        vaultEntryVisible: library.vault.entryVisible,
+                        onExitPrivate: { library.showingPrivate = false },
+                        onRequestPrivate: requestPrivate,
+                        onOpenFragments: { selectCategory(.fragments) },
+                        onImport: { showingImporter = true },
+                        onOpenTrash: openTrash,
+                        onOpenSettings: { showingSettings = true }
+                    )
 
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
-    }
-
-    private var emptyLibrary: some View {
-        VStack(spacing: 18) {
-            Spacer()
-            NagiIconView(library.showingPrivate ? .lock : .squarePlay, size: 48)
-                .foregroundStyle(NagiStyle.accent)
-                .accessibilityHidden(true)
-            Text(library.showingPrivate ? "还没有私密视频" : library.showingOnline ? "还没有在线收藏" : "还没有视频")
-                .font(.title3.weight(.medium))
-            if library.showingPrivate {
-                Text("左滑视频可移入")
-                    .font(.subheadline).foregroundStyle(NagiStyle.secondary)
-            }
-            if !library.showingOnline || library.showingPrivate { Button {
-                if library.showingPrivate { library.showingPrivate = false }
-                else { showingImporter = true }
-            } label: {
-                NagiIconLabel(
-                    title: library.showingPrivate ? "选择视频" : "导入视频",
-                    icon: library.showingPrivate ? .layers : .plus,
-                    size: 16
-                )
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 14)
-                    .background(NagiStyle.accent, in: RoundedRectangle(cornerRadius: 13))
-                    .foregroundStyle(NagiStyle.background)
-            }
-            .disabled(library.isImporting)
-            .padding(.top, 6)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 24)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var videoList: some View {
-        List {
-            ForEach(visibleLocal) { video in
-                SwipeVideoRow(video: video, progress: library.history.fraction(for: video)) {
-                    library.currentVideo = video
-                } move: {
-                    if library.vault.enabled { Task { await library.move(video) } }
-                    else {
-                        pendingMove = video
-                        accessSucceeded = false
-                        accessPurpose = library.vault.hasPIN ? .enable : .setup
-                    }
-                } delete: {
-                    Task { await library.delete(video) }
+                    NagiFilterPills(
+                        categories: HubCategory.visibleCases(privateSpace: library.showingPrivate),
+                        selected: [.local, .online, .fragments].contains(currentCategory) ? .media : currentCategory,
+                        showingPrivate: library.showingPrivate,
+                        onSelect: selectCategory
+                    )
+                if currentCategory == .all {
+                    NagiBentoFocusRow(resumeTarget: resumeTarget, fragmentCount: fragmentCount,
+                        videoCount: library.displayedVideos.count + library.displayedOnlineVideos.count,
+                        mangaSeriesCount: mangaSeriesCount, isImporting: library.isImporting,
+                        onResume: resumeAction, onOpenFragments: { selectCategory(.fragments) },
+                        onOpenBrowser: onOpenBrowser, onImport: { showingImporter = true })
                 }
-                .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
-                .listRowBackground(NagiStyle.background)
-                .listRowSeparatorTint(.white.opacity(0.08))
-            }
-            ForEach(visibleOnline) { video in
-                SwipeOnlineVideoRow(video: video, library: library) {
-                    if library.vault.enabled { library.moveOnline(video.id) }
-                    else {
-                        pendingOnlineMove = video.id; accessSucceeded = false
-                        accessPurpose = library.vault.hasPIN ? .enable : .setup
-                    }
+                if currentCategory == .media {
+                    HStack(spacing: 7) {
+                        ForEach(HubMediaFilter.allCases) { filter in
+                            Button { library.mediaFilter = filter } label: {
+                                Text(filter.title).font(.system(size: 13, weight: library.mediaFilter == filter ? .semibold : .regular))
+                                    .padding(.horizontal, 15).frame(minHeight: 44)
+                                    .foregroundStyle(library.mediaFilter == filter ? NagiStyle.primaryText : NagiStyle.secondary)
+                                    .background(library.mediaFilter == filter ? NagiMood.coral.pillBackground : .clear, in: RoundedRectangle(cornerRadius: 14))
+                            }.buttonStyle(NagiPressStyle()).accessibilityAddTraits(library.mediaFilter == filter ? .isSelected : [])
+                        }
+                        Spacer(minLength: 0)
+                    }.padding(.horizontal, 18).padding(.bottom, 18)
                 }
-                .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
-                .listRowBackground(NagiStyle.background)
-                .listRowSeparatorTint(.white.opacity(0.08))
-            }
+                HubCollectionWall(library: library, tabs: tabs, category: currentCategory,
+                    onManga: openMangaReader,
+                    onBrowseManga: { chapter in
+                        mangaPresentation = .chapters(chapter.book + " · " + (chapter.pageURL.host ?? ""))
+                    },
+                    onWeb: onOpenBrowserURL,
+                    onMoveLocal: { video in
+                        if library.vault.enabled { Task { await library.move(video) } }
+                        else { pendingMove = video; accessSucceeded = false; accessPurpose = library.vault.hasPIN ? .enable : .setup }
+                    }, onMoveOnline: { id in
+                        if library.vault.enabled { library.moveOnline(id) }
+                        else { pendingOnlineMove = id; accessSucceeded = false; accessPurpose = library.vault.hasPIN ? .enable : .setup }
+                    })
+            }.padding(.bottom, 118)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(NagiStyle.background)
+        .modifier(HubScrollObservation(onOffset: updateOmniCollapse))
         .refreshable { await library.refresh() }
+    }
+
+    private func completePresentationAction() {
+        let action = pendingPresentationAction
+        pendingPresentationAction = nil
+        action?()
+    }
+
+    private func activateSearch(_ result: OmniSearchResult) {
+        switch result {
+        case .localVideo(let video): library.selectedTimepoint = nil; library.currentVideo = video
+        case .onlineVideo(let video): library.selectedTimepoint = nil; library.playOnline(video.id)
+        case .manga(let chapter): openMangaReader(chapter.id)
+        case .bookmark(let bookmark): onOpenBrowserURL(bookmark.url)
+        case .webDestination(_, let url): onOpenBrowserURL(url)
+        }
+    }
+
+    private func selectCategory(_ category: HubCategory) {
+        library.hubCategory = [.local, .online, .fragments].contains(category) ? .media : category
+        switch category {
+        case .local: library.mediaFilter = .local
+        case .online: library.mediaFilter = .online
+        case .fragments: library.mediaFilter = .fragments
+        default: break
+        }
+        switch category {
+        case .all, .media, .web:
+            library.showingManga = false
+        case .local:
+            library.showingManga = false
+            if !library.showingPrivate {
+                library.showingOnline = false
+                UserDefaults.standard.set(0, forKey: "library.category")
+            }
+        case .online:
+            library.showingManga = false
+            if !library.showingPrivate {
+                library.showingOnline = true
+                UserDefaults.standard.set(1, forKey: "library.category")
+            }
+        case .manga:
+            library.showingManga = true
+            if !library.showingPrivate {
+                UserDefaults.standard.set(2, forKey: "library.category")
+            }
+        case .fragments:
+            break
+        }
+        omniCollapsed = false
+    }
+
+    private func openMangaReader(_ id: UUID) {
+        guard library.manga.item(id, unlocked: library.vault.isUnlocked) != nil else { return }
+        library.mangaReadingID = nil
+        mangaPresentation = .reader(id)
+    }
+
+    private func resumeAction(_ target: HubResumeTarget) {
+        switch target {
+        case .local(let video, _):
+            library.selectedTimepoint = nil
+            library.currentVideo = video
+        case .online(let video):
+            library.selectedTimepoint = nil
+            library.playOnline(video.id)
+        case .manga(let chapter, _):
+            openMangaReader(chapter.id)
+        }
+    }
+
+    private func updateOmniCollapse(offset: CGFloat) {
+        let delta = offset - lastScrollY
+        guard abs(delta) >= 6 || offset >= -20 else { return }
+        lastScrollY = offset
+        let shouldCollapse: Bool
+        if offset < -40 && delta < -2 { shouldCollapse = true }
+        else if delta > 4 || offset >= -12 { shouldCollapse = false }
+        else { return }
+        guard shouldCollapse != omniCollapsed else { return }
+        if reduceMotion { omniCollapsed = shouldCollapse }
+        else { withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { omniCollapsed = shouldCollapse } }
+    }
+
+    private func openTrash() {
+        pendingTrash = true
+        accessSucceeded = false
+        accessPurpose = library.vault.hasPIN ? .trashUnlock : .trashSetup
     }
 
     private func resumePrivatePlaybackIfNeeded() {
@@ -289,7 +394,7 @@ struct LibraryView: View {
 
     private func requestPrivate() {
         if library.vault.isUnlocked { Task { await library.openPrivate() } }
-        else { accessSucceeded = false; accessPurpose = .unlock }
+        else { accessSucceeded = false; accessPurpose = library.vault.enabled ? .unlock : library.vault.hasPIN ? .enable : .setup }
     }
 
     private func finishAccess() {
@@ -332,7 +437,6 @@ struct LibraryView: View {
 }
 
 #Preview {
-    LibraryView(library: LibraryModel())
-        .preferredColorScheme(.dark)
-        .tint(NagiStyle.accent)
+    LibraryView(library: LibraryModel(), tabs: BrowserTabsModel())
+        .environment(NagiTheme())
 }

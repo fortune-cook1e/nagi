@@ -47,6 +47,9 @@ enum NagiIcon: CaseIterable {
     case slidersHorizontal
     case squarePlay
     case star
+    case sun
+    case starFill
+    case bookmarkFill
     case triangleAlert
     case trash
     case undo
@@ -121,6 +124,9 @@ enum NagiIcon: CaseIterable {
         case .slidersHorizontal: "phosphor-sliders-horizontal"
         case .squarePlay: "phosphor-monitor-play"
         case .star: "phosphor-star"
+        case .sun: "phosphor-sun"
+        case .starFill: "phosphor-star-fill"
+        case .bookmarkFill: "phosphor-bookmark-fill"
         case .triangleAlert: "phosphor-warning"
         case .trash: "phosphor-trash"
         case .undo: "phosphor-arrow-u-up-left"

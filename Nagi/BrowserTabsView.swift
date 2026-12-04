@@ -14,9 +14,10 @@ struct BrowserTabsView: View {
     @State private var tabTransitionID: UUID?
 
     var body: some View {
+        GeometryReader { geometry in
         ZStack {
             if let page = tabs.current {
-                BrowserTabPage(browser: page, tabs: tabs, library: library, onNewTab: requestNewTab, onOpenVideos: onOpenVideos, onPlaySavedVideo: onPlaySavedVideo)
+                BrowserTabPage(browser: page, tabs: tabs, library: library, onNewTab: requestNewTab, onOpenVideos: onOpenVideos, onPlaySavedVideo: onPlaySavedVideo, bottomPadding: BrowserToolbarLayout.bottomPadding(safeArea: geometry.safeAreaInsets.bottom))
                     .id(tabs.session.selectedID)
                     .transition(reduceMotion ? .opacity : .identity)
             } else { NagiStyle.background }
@@ -25,9 +26,11 @@ struct BrowserTabsView: View {
         .clipShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
         .scaleEffect(cardScale)
         .shadow(color: .black.opacity(isAddingTab ? 0.24 : 0), radius: 18, y: 8)
-        .background(NagiStyle.surface)
+        .background(NagiStyle.background.ignoresSafeArea(edges: .bottom))
         .allowsHitTesting(!isAddingTab)
         .safeAreaInset(edge: .top, spacing: 0) { downloadStatus }
+        .ignoresSafeArea(.container, edges: .bottom)
+        }
         .onDisappear {
             newTabTask?.cancel()
             newTabTask = nil
@@ -121,8 +124,8 @@ struct BrowserTabsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(status).font(.footnote).lineLimit(1)
                     if tabs.downloads.isActive {
-                        if let progress = tabs.downloads.progress { ProgressView(value: progress).tint(.white) }
-                        else { ProgressView().controlSize(.small).tint(.white) }
+                        if let progress = tabs.downloads.progress { ProgressView(value: progress).tint(NagiStyle.accent) }
+                        else { ProgressView().controlSize(.small).tint(NagiStyle.accent) }
                         downloadMetrics
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -134,7 +137,7 @@ struct BrowserTabsView: View {
                     .accessibilityLabel(tabs.downloads.isActive ? "取消下载" : "关闭下载提示")
                 }
             }
-            .foregroundStyle(.white).padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 6)
+            .foregroundStyle(NagiStyle.primaryText).padding(.leading, 16).padding(.trailing, 4).padding(.vertical, 6)
             .background(NagiStyle.surface)
             .task(id: status) {
                 guard !tabs.downloads.isActive else { return }
@@ -175,9 +178,10 @@ private struct BrowserTabPage: View {
     let onNewTab: () -> Void
     let onOpenVideos: () -> Void
     let onPlaySavedVideo: (UUID) -> Void
+    let bottomPadding: CGFloat
 
     var body: some View {
-        BrowserView(browser: browser, onlineVideos: library.online, tabCount: tabs.session.tabs.count, onOpenFromHome: tabs.openFromHome, onNewTab: onNewTab, onShowTabs: tabs.showOverview, onOpenVideos: onOpenVideos, hasPlayback: library.miniPlayer != nil)
+        BrowserView(browser: browser, onlineVideos: library.online, tabCount: tabs.session.tabs.count, onOpenFromHome: tabs.openFromHome, onNewTab: onNewTab, onShowTabs: tabs.showOverview, onOpenVideos: onOpenVideos, hasPlayback: library.miniPlayer != nil, bottomPadding: bottomPadding)
             .onAppear { browser.onPlaySavedVideo = onPlaySavedVideo }
             .onDisappear { browser.onPlaySavedVideo = nil }
             .fullScreenCover(item: Binding(get: { browser.nativeSession }, set: { browser.nativeSession = $0 }),
@@ -220,8 +224,7 @@ private struct BrowserTabsOverview: View {
             .padding(.top, 12).padding(.bottom, 16)
         }
         .background(NagiStyle.background)
-        .foregroundStyle(.white)
-        .preferredColorScheme(.dark)
+        .foregroundStyle(NagiStyle.primaryText)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: tabs.session.tabs.map(\.id))
         .alert("浏览器", isPresented: Binding(get: { tabs.notice != nil || tabs.session.errorMessage != nil }, set: { if !$0 { tabs.notice = nil; tabs.session.errorMessage = nil } })) {
             Button("知道了", role: .cancel) { tabs.notice = nil; tabs.session.errorMessage = nil }
@@ -248,18 +251,22 @@ private struct BrowserTabsOverview: View {
                                         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
                                 }
                             } else {
-                                NagiIconView(tab.url == nil ? .house : .globe, size: 28)
-                                    .foregroundStyle(NagiStyle.secondary.opacity(0.5))
+                                ZStack {
+                                    NagiMood.blue.softGradient
+                                    NagiIconView(tab.url == nil ? .house : .globe, size: 28)
+                                        .foregroundStyle(NagiMood.blue.accent)
+                                }
                             }
                         }
                         .clipped()
                 }
                 .background(NagiStyle.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .clipShape(NagiShape.card(22))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 14)
-                        .strokeBorder(tab.id == tabs.session.selectedID ? NagiStyle.accent : .clear, lineWidth: 2)
+                    NagiShape.card(22)
+                        .strokeBorder(tab.id == tabs.session.selectedID ? NagiMood.blue.accent : NagiStyle.hairline, lineWidth: tab.id == tabs.session.selectedID ? 2 : 1)
                 }
+                .shadow(color: NagiStyle.shadow, radius: 10, y: 4)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("切换到\(tab.displayTitle)")

@@ -77,7 +77,6 @@ struct PrivateAccessView: View {
         }
         .padding(28)
         .background(NagiStyle.background)
-        .preferredColorScheme(.dark)
         .tint(NagiStyle.accent)
         .interactiveDismissDisabled(busy)
         .onDisappear { if vault.isAuthenticating { vault.lock() } }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct BrowserSettingsView: View {
+    @Environment(LibraryModel.self) private var library
     let store: BrowserStore
     @State private var customText: String
     @State private var alertMessage: String?
@@ -26,13 +27,13 @@ struct BrowserSettingsView: View {
                             Text(presetLabel(for: seconds))
                                 .font(.subheadline.weight(selected ? .semibold : .regular))
                                 .frame(maxWidth: .infinity, minHeight: 36)
-                                .background(selected ? NagiStyle.accent.opacity(0.24) : Color.white.opacity(0.08),
-                                            in: RoundedRectangle(cornerRadius: 8))
+                                .background(selected ? NagiStyle.accent.opacity(0.20) : NagiStyle.surfaceSecondary,
+                                            in: NagiShape.card(10))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 8)
+                                    NagiShape.card(10)
                                         .stroke(selected ? NagiStyle.accent : .clear, lineWidth: 1)
                                 )
-                                .foregroundStyle(selected ? NagiStyle.accent : .white)
+                                .foregroundStyle(selected ? NagiStyle.accent : NagiStyle.primaryText)
                         }
                         .buttonStyle(.plain)
                     }
@@ -72,9 +73,8 @@ struct BrowserSettingsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(NagiStyle.background)
-        .navigationTitle("浏览器设置")
+        .navigationTitle("分析设置")
         .navigationBarTitleDisplayMode(.inline)
-        .preferredColorScheme(.dark)
         .tint(NagiStyle.accent)
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -85,7 +85,7 @@ struct BrowserSettingsView: View {
                 }
             }
         }
-        .alert("浏览器设置", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
+        .alert("分析设置", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("知道了", role: .cancel) { alertMessage = nil }
         } message: {
             Text(alertMessage ?? "")
@@ -105,6 +105,7 @@ struct BrowserSettingsView: View {
         let clamped = min(3600, max(0, seconds))
         do {
             try store.setMinimumAnalysisDurationSeconds(clamped)
+            library.feedback.show("已保存")
             if syncText { customText = "\(clamped)" }
         } catch {
             customText = "\(store.minimumAnalysisDurationSeconds)"

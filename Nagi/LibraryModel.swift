@@ -14,7 +14,12 @@ final class LibraryModel {
     private let store: VideoFileStore
     let vault = PrivateVault()
     let manga = MangaStore()
+    let feedback = NagiFeedback()
+    var hubCategory: HubCategory = .all
+    var mediaFilter: HubMediaFilter = .all
     var showingManga = UserDefaults.standard.integer(forKey: "library.category") == 2
+    var mangaDetailOpen = false
+    var stageReadingID: UUID?
     var mangaReadingID: UUID?
     var mangaSourceURL: URL?
     let history = PlaybackHistory()
@@ -48,7 +53,13 @@ final class LibraryModel {
     var suspendedPrivateVideo: VideoFile?
     var isLoading = true
     var errorMessage: String?
-    var notice: String?
+    var notice: String? {
+        didSet {
+            if let notice, CollectionUndo.shared.id == nil { feedback.show(notice) }
+        }
+    }
+    var playbackDismissedID = UUID()
+    var selectedTimepoint: (videoID: String, time: Double)?
     var isImporting: Bool { activeImports > 0 }
     var displayedVideos: [VideoFile] { showingPrivate ? (vault.isUnlocked ? privateVideos : []) : videos }
 

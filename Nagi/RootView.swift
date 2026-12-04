@@ -5,17 +5,34 @@ import WebKit
 struct RootView: View {
     private enum Tab { case videos, browser }
     @Environment(\.scenePhase) private var scenePhase
+    @State private var returnToBrowserAfterPlayback = false
     @State private var selection = Tab.videos
     @State private var library = LibraryModel()
     @State private var browser = BrowserTabsModel(startsAtHome: true)
     @State private var sourceRefresh = OnlineSourceRefresh()
+    @State private var actionPresenter = NagiActionPresenter()
 
     var body: some View {
         ZStack {
-            LibraryView(library: library, isActive: selection == .videos, onOpenBrowser: {
-                library.closePrivate()
-                selection = .browser
-            })
+            LibraryView(
+                library: library,
+                tabs: browser,
+                isActive: selection == .videos,
+                onOpenBrowser: {
+                    library.closePrivate()
+                    selection = .browser
+                },
+                onOpenBrowserURL: { url in
+                    library.closePrivate()
+                    browser.openFromHome(url)
+                    selection = .browser
+                },
+                onNewBrowserTab: {
+                    library.closePrivate()
+                    if browser.canAddTab { browser.add() }
+                    selection = .browser
+                }
+            )
             .opacity(selection == .videos ? 1 : 0)
             .allowsHitTesting(selection == .videos)
             .accessibilityHidden(selection != .videos)
@@ -25,6 +42,14 @@ struct RootView: View {
                 .accessibilityHidden(selection != .browser)
         }
         .environment(library)
+        .environment(actionPresenter)
+        .background { NagiActionHost(presenter: actionPresenter) }
+        .onChange(of: library.playbackDismissedID) { _, _ in
+            if returnToBrowserAfterPlayback, library.failedOnlineID == nil, library.sourceRefreshRequest == nil {
+                returnToBrowserAfterPlayback = false
+                selection = .browser
+            }
+        }
         .onChange(of: library.mangaSourceURL) { _, url in
             guard let url else { return }
             browser.openMangaSource(url)
@@ -72,6 +97,16 @@ struct RootView: View {
         .alert("该视频已存在", isPresented: $sourceRefresh.conflict) {
             Button("知道了", role: .cancel) { }
         } message: { Text("原收藏未更改。") }
+        .overlay(alignment: .bottom) {
+            if sourceRefresh.automaticPage != nil {
+                HStack {
+                    ProgressView()
+                    Text("正在更新播放地址").font(.footnote)
+                    Spacer()
+                    Button("取消") { sourceRefresh.cancel(); library.cancelSourceRefresh() }
+                }.padding(16).background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 14)).padding(20)
+            }
+        }
         .overlay {
             if let mini = library.miniPlayer {
                 MiniPlayerOverlay(session: mini, library: library)
@@ -82,6 +117,8 @@ struct RootView: View {
         }
     }
     private func openVideos() {
+        library.hubCategory = .media
+        library.mediaFilter = .online
         if library.mangaReadingID != nil { selection = .videos; return }
         library.showingManga = false
         library.showingOnline = true
@@ -90,6 +127,8 @@ struct RootView: View {
     }
 
     private func playSavedVideo(_ id: UUID) {
+        library.selectedTimepoint = nil
+        returnToBrowserAfterPlayback = true
         library.showingManga = false
         library.stopMiniPlayer()
         library.showingOnline = true
@@ -117,7 +156,10 @@ struct RootView: View {
                 if let source {
                     selection = .videos
                     library.notice = "已刷新"
-                    if request.resumePlayback { library.onlineSession = WebPlaybackSession(id: UUID(), source: source) }
+                    if request.resumePlayback {
+                        if library.selectedTimepoint != nil { library.playOnline(request.videoID) }
+                        else { library.onlineSession = WebPlaybackSession(id: UUID(), source: source) }
+                    }
                 }
             })
     }

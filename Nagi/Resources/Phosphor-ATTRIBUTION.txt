@@ -1,8 +1,8 @@
-Phosphor Icons — Regular SVG subset
+Phosphor Icons — Regular and selected Fill SVG subset
 Source: https://github.com/phosphor-icons/swift
 Version: 2.1.0
 Revision: 9a9467181782bbe319ad4935d0993c77cd8a5fbc
-Assets: selected Regular SVGs from Sources/PhosphorSwift/Resources/Assets.xcassets/SVG
+Assets: selected Regular SVGs plus star-fill and bookmark-fill from the same checkout core/assets/fill; Regular SVGs from Sources/PhosphorSwift/Resources/Assets.xcassets/SVG
 License: MIT
 
 MIT License

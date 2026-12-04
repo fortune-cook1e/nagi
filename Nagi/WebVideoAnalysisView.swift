@@ -56,8 +56,8 @@ struct WebVideoAnalysisView: View {
                 }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { SavedVideoPromptView(browser: browser) }
-        .foregroundStyle(.white)
+        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { CollectionUndoView(); SavedVideoPromptView(browser: browser) } }
+        .foregroundStyle(NagiStyle.primaryText)
         .background(NagiStyle.surface)
         .buttonStyle(.plain)
     }
@@ -111,7 +111,7 @@ private struct WebVideoAnalysisRow: View {
                         actionButton(.refresh, icon: .refresh, label: "选择\(video.title)刷新原收藏")
                     } else {
                         actionButton(.play, icon: .play, label: "原生播放：\(video.title)")
-                        actionButton(saved ? .unsave : .save, icon: .star,
+                        actionButton(saved ? .unsave : .save, icon: saved ? .starFill : .star,
                                      label: saved ? "取消收藏视频：\(video.title)" : "收藏视频：\(video.title)")
                     }
                 }

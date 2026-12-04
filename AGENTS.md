@@ -15,6 +15,7 @@ Work on one observable task at a time; one agent edits the checkout at a time.
 - Inspect applicable instructions, Git status and relevant code/tests before editing. Preserve unrelated changes.
 - Ask one focused question before investigating or implementing an ambiguous request; otherwise proceed autonomously.
 - Preserve approved behavior. Do not redesign interactions under the guise of cleanup or platform conventions.
+- UI and interaction work must start in the existing prototype, before app changes; follow the [prototype boundary](docs/ux-principles.md#prototype-boundary).
 - The user's latest explicit decision takes precedence over project rules. Report code/document conflicts; do not treat a bug as the intended behavior.
 - Keep changes minimal. Add dependencies, services or abstractions only for a current requirement; do not perform unrelated cleanup.
 - Do not commit, push, install dependencies, change signing, reset app data or delete user media without explicit authorization. Commit and push are separate actions; split authorized commits by coherent feature or fix.

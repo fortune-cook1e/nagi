@@ -12,12 +12,13 @@ struct WebsiteIconView: View {
             } else {
                 Text(String(title.prefix(1)).uppercased())
                     .font(size > 40 ? .title2.weight(.medium) : .headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(NagiStyle.primaryText)
             }
         }
         .frame(width: size, height: size)
-        .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: size * 0.24))
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.24))
+        .background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).strokeBorder(NagiStyle.hairline, lineWidth: 1))
         .accessibilityHidden(true)
     }
 }

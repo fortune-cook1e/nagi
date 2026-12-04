@@ -14,7 +14,7 @@ struct OnlineVideoRow: View {
                         .padding(4).background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4)).padding(5)
                 }
             VStack(alignment: .leading, spacing: 8) {
-                Text(video.title).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                Text(video.title).font(.subheadline.weight(.medium)).foregroundStyle(NagiStyle.primaryText)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 HStack(spacing: 5) {
                     NagiIconView(.cloud).accessibilityLabel("在线视频")
@@ -38,7 +38,7 @@ struct SwipeOnlineVideoRow: View {
     var body: some View {
         Button {
             guard library.refreshingOnlineID != video.id else { return }
-            library.cancelSourceRefresh(); library.playOnline(video.id)
+            library.selectedTimepoint = nil; library.cancelSourceRefresh(); library.playOnline(video.id)
         } label: {
             OnlineVideoRow(video: video, store: library.online, loading: library.loadingOnlineID == video.id || library.refreshingOnlineID == video.id)
                 .padding(.trailing, library.refreshingOnlineID == video.id ? 44 : 0)

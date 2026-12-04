@@ -3,6 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(NagiTheme.self) private var theme
     let library: LibraryModel
     @State private var request: PrivateAccessPurpose?
     @State private var storageSummary: VideoStorageSummary?
@@ -55,6 +56,18 @@ struct SettingsView: View {
                 } header: {
                     Text("私密空间")
                 }
+                Section("外观与情绪") {
+                    Picker("画布色调", selection: Binding(get: { theme.canvasMode }, set: { theme.canvasMode = $0 })) {
+                        ForEach(NagiCanvasMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Picker("情绪色系", selection: Binding(get: { theme.mood }, set: { theme.mood = $0 })) {
+                        ForEach(NagiMood.allCases) { mood in
+                            Text(mood.title).tag(mood)
+                        }
+                    }
+                }
                 Section("本地视频") {
                     LabeledContent("视频目录", value: "我的 iPhone / Nagi")
 
@@ -67,8 +80,7 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
-        .preferredColorScheme(.dark)
-        .tint(NagiStyle.accent)
+        .tint(theme.mood.accent)
         .task(id: library.videos + library.privateVideos) { await refreshStorage() }
         .task(id: library.storageRevision) { await refreshStorage() }
         .onChange(of: scenePhase) { _, phase in

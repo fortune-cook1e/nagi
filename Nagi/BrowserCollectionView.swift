@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct BrowserCollectionView: View {
+    @Environment(LibraryModel.self) private var library
     let store: BrowserStore
     let showingHistory: Bool
     let onOpen: (URL) -> Void
@@ -50,7 +51,7 @@ struct BrowserCollectionView: View {
             Button("取消", role: .cancel) { deletingBookmark = nil }
             Button("删除收藏", role: .destructive) {
                 deletingBookmark = nil
-                perform { try store.deleteBookmark(id: bookmark.id) }
+                perform(success: "已删除收藏") { try store.deleteBookmark(id: bookmark.id) }
             }
         } message: { bookmark in
             Text("「\(bookmark.title)」\n删除后无法恢复。")
@@ -80,7 +81,7 @@ struct BrowserCollectionView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.white)
+            .foregroundStyle(NagiStyle.primaryText)
             .accessibilityLabel("返回浏览器")
         }
     }
@@ -96,7 +97,7 @@ struct BrowserCollectionView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(!showingHistory && store.groupsBookmarksByDomain ? NagiStyle.accent : .white)
+            .foregroundStyle(!showingHistory && store.groupsBookmarksByDomain ? NagiStyle.accent : NagiStyle.primaryText)
             .disabled(showingHistory && store.history.isEmpty)
             .accessibilityLabel(showingHistory ? "清空历史记录" : store.groupsBookmarksByDomain ? "切换普通列表" : "按网站分组")
             .accessibilityValue(showingHistory ? "" : store.groupsBookmarksByDomain ? "网站分组" : "普通列表")
@@ -115,7 +116,7 @@ struct BrowserCollectionView: View {
                     HStack(spacing: 10) {
                         NagiIconView(.chevronRight, size: 12).foregroundStyle(NagiStyle.secondary)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
-                        Text(group.domain).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                        Text(group.domain).font(.subheadline.weight(.medium)).foregroundStyle(NagiStyle.primaryText)
                         Spacer()
                         Text("\(group.bookmarks.count)").font(.caption.monospacedDigit()).foregroundStyle(NagiStyle.secondary)
                     }
@@ -156,12 +157,12 @@ struct BrowserCollectionView: View {
                     NagiIconLabel(title: "删除", icon: .trash)
                 }.tint(.red)
                 Button {
-                    perform { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
+                    perform(success: bookmark.isShortcut ? "已移除快捷入口" : "已设为快捷入口") { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
                 } label: {
                     NagiIconLabel(title: bookmark.isShortcut ? "移除入口" : "设为入口", icon: .house)
                 }.tint(NagiStyle.accent)
                 Button {
-                    perform { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
+                    perform(success: bookmark.pinnedAt == nil ? "已置顶" : "已取消置顶") { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
                 } label: {
                     NagiIconLabel(
                         title: bookmark.pinnedAt == nil ? "置顶" : "取消置顶",
@@ -205,7 +206,7 @@ struct BrowserCollectionView: View {
             NagiIconLabel(title: "编辑名称", icon: .pencil)
         }
         Button {
-            perform { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
+            perform(success: bookmark.pinnedAt == nil ? "已置顶" : "已取消置顶") { try store.setPinned(id: bookmark.id, enabled: bookmark.pinnedAt == nil) }
         } label: {
             NagiIconLabel(
                 title: bookmark.pinnedAt == nil ? "置顶" : "取消置顶",
@@ -213,7 +214,7 @@ struct BrowserCollectionView: View {
             )
         }
         Button {
-            perform { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
+            perform(success: bookmark.isShortcut ? "已移除快捷入口" : "已设为快捷入口") { try store.setShortcut(id: bookmark.id, enabled: !bookmark.isShortcut) }
         } label: {
             NagiIconLabel(title: bookmark.isShortcut ? "移除快捷入口" : "设为快捷入口", icon: .house)
         }
@@ -228,7 +229,7 @@ struct BrowserCollectionView: View {
         HStack(spacing: 12) {
             WebsiteIconView(title: title, data: iconData, size: 40)
             VStack(alignment: .leading, spacing: 5) {
-                Text(title).foregroundStyle(.white).lineLimit(2).multilineTextAlignment(.leading)
+                Text(title).foregroundStyle(NagiStyle.primaryText).lineLimit(2).multilineTextAlignment(.leading)
                 Text(url.host ?? url.absoluteString).font(.caption).foregroundStyle(NagiStyle.secondary).lineLimit(1)
                 if let createdAt {
                     Text("收藏于 \(Self.bookmarkDate.string(from: createdAt))")
@@ -252,12 +253,14 @@ struct BrowserCollectionView: View {
         if Calendar.current.isDateInYesterday(date) { return "昨天" }
         return date.formatted(date: .abbreviated, time: .omitted)
     }
-    private func perform(_ action: () throws -> Void) {
-        do { try action() } catch { errorMessage = "请稍后重试，原有记录已保留。" }
+    private func perform(success: String? = nil, _ action: () throws -> Void) {
+        do { try action(); if let success { library.feedback.show(success) } }
+        catch { errorMessage = "请稍后重试，原有记录已保留。" }
     }
 }
 
 struct BookmarkEditor: View {
+    @Environment(LibraryModel.self) private var library
     @Environment(\.dismiss) private var dismiss
     let store: BrowserStore
     @State var draft: BookmarkDraft
@@ -281,6 +284,7 @@ struct BookmarkEditor: View {
                         do {
                             try store.saveBookmark(url: draft.url, title: draft.title, isShortcut: draft.isShortcut)
                             onSave()
+                            library.feedback.show("已保存收藏")
                             dismiss()
                         } catch { errorMessage = "无法保存收藏，请稍后重试。" }
                     }
@@ -290,6 +294,6 @@ struct BookmarkEditor: View {
                 Button("知道了", role: .cancel) { errorMessage = nil }
             } message: { Text(errorMessage ?? "") }
         }
-        .preferredColorScheme(.dark).tint(NagiStyle.accent)
+        .tint(NagiStyle.accent)
     }
 }
