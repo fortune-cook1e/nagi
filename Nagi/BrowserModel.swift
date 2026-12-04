@@ -101,6 +101,8 @@ final class BrowserModel: NSObject, WKNavigationDelegate, WKUIDelegate {
         let bridge = WebVideoBridge(owner: self)
         configuration.userContentController.add(bridge, contentWorld: .defaultClient, name: "nagiVideo")
         configuration.userContentController.add(bridge, contentWorld: .defaultClient, name: "nagiDownloadGesture")
+        configuration.userContentController.addUserScript(WKUserScript(source: MangaScanner.observerScript,
+            injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         configuration.userContentController.addUserScript(WKUserScript(source: BrowserDownloadPolicy.intentScript,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         configuration.userContentController.addUserScript(WKUserScript(source: WebVideoScript.playerPhaseSource,

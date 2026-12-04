@@ -4,6 +4,92 @@ import UIKit
 @testable import Nagi
 
 @MainActor final class MangaTests: XCTestCase {
+    func testPartialChapterMergeKeepsReadImageAndEarlierPages() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MangaStore(root: root)
+        let page = URL(string: "https://example.com/chapter")!
+        let images = (1...4).map { URL(string: "https://example.com/\($0).jpg")! }
+        let id = try store.save(page: page, book: "Book", title: "1", images: Array(images[1...2]))
+        try store.progress(id, page: 2, mode: "scroll", unlocked: false)
+        _ = try store.save(page: page, book: "Book", title: "1", images: Array(images[0...1]))
+        _ = try store.save(page: page, book: "Book", title: "1", images: Array(images[2...3]))
+        XCTAssertEqual(store.item(id, unlocked: false)?.images, images)
+        XCTAssertEqual(store.item(id, unlocked: false)?.position, 3)
+    }
+
+    func testCollectorRemembersRemovedImagesAndResetsOnRouteChange() async throws {
+        let config = WKWebViewConfiguration()
+        config.userContentController.addUserScript(WKUserScript(source: MangaScanner.observerScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.loadHTMLString("<main class='manga-reader'><h1>Book Chapter 1</h1><img data-page='1' data-src='https://example.com/1.jpg'></main>", baseURL: URL(string: "https://example.com/chapter")!)
+        for _ in 0..<50 {
+            if (try? await view.evaluateJavaScript("document.querySelectorAll('img').length")) as? Int == 1 { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let first = try await MangaScanner.scan(view)
+        XCTAssertEqual(first.images.map(\.lastPathComponent), ["1.jpg"])
+        _ = try await view.evaluateJavaScript("document.querySelector('img').remove(); document.querySelector('main').insertAdjacentHTML('beforeend', '<img data-page=2 data-src=https://example.com/2.jpg>');")
+        let next = try await MangaScanner.scan(view)
+        XCTAssertEqual(next.images.map(\.lastPathComponent), ["1.jpg", "2.jpg"])
+        XCTAssertTrue(next.incomplete)
+        _ = try await view.evaluateJavaScript("document.querySelector('img').setAttribute('data-src', 'https://example.com/3.jpg'); document.querySelector('img').dataset.page = '3';")
+        try await Task.sleep(for: .milliseconds(250))
+        _ = try await view.evaluateJavaScript("document.querySelector('img').setAttribute('data-src', 'https://example.com/4.jpg'); document.querySelector('img').dataset.page = '4';")
+        let observed = try await MangaScanner.scan(view)
+        XCTAssertEqual(observed.images.map(\.lastPathComponent), ["1.jpg", "2.jpg", "3.jpg", "4.jpg"])
+        _ = try await view.evaluateJavaScript("""
+        const manifest = document.createElement('script');
+        manifest.type = 'application/ld+json';
+        manifest.textContent = JSON.stringify({'@type':'ImageGallery', mainEntityOfPage:location.href,
+          image:[1,2,3,4].map(n => 'https://example.com/' + n + '.jpg')});
+        document.head.append(manifest);
+        """)
+        let declared = try await MangaScanner.scan(view)
+        XCTAssertFalse(declared.incomplete)
+        XCTAssertEqual(declared.pageNumbers["https://example.com/1.jpg"], 0)
+        _ = try await view.evaluateJavaScript("document.querySelector('script[type=\"application/ld+json\"]').remove();")
+        let uncertain = try await MangaScanner.scan(view)
+        XCTAssertTrue(uncertain.incomplete)
+        let offset = try await view.evaluateJavaScript("window.scrollY") as? Int
+        XCTAssertEqual(offset, 0)
+        _ = try await view.evaluateJavaScript("history.pushState({}, '', '/other'); document.querySelector('img').remove();")
+        let reset = try await MangaScanner.scan(view)
+        XCTAssertTrue(reset.images.isEmpty)
+    }
+
+    func testOrdinaryUndoRestoresOnlyLastRemovalAndDoesNotExposePrivateItems() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root); CollectionUndo.shared.dismiss() }
+        let store = MangaStore(root: root)
+        let image = URL(string: "https://example.com/image.jpg")!
+        let a = try store.save(page: URL(string: "https://example.com/1")!, book: "Book", title: "1", images: [image])
+        let b = try store.save(page: URL(string: "https://example.com/2")!, book: "Book", title: "2", images: [image])
+        try store.trash(a, unlocked: false)
+        try store.trash(b, unlocked: false)
+        try CollectionUndo.shared.undo()
+        XCTAssertNil(store.item(a, unlocked: false))
+        XCTAssertNotNil(store.item(b, unlocked: false))
+        try store.move(b, privateSpace: true, unlocked: true)
+        try store.trash(b, unlocked: true)
+        XCTAssertNil(CollectionUndo.shared.id)
+    }
+
+    func testCompletionAndRecentReadingSurviveReload() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MangaStore(root: root)
+        let id = try store.save(page: URL(string: "https://example.com/12")!, book: "Book", title: "12", images: [URL(string: "https://example.com/a.jpg")!])
+        XCTAssertNil(store.item(id, unlocked: false)?.completedAt)
+        try store.markRead(id, unlocked: false)
+        try store.progress(id, page: 1, mode: "scroll", unlocked: false)
+        let restored = MangaStore(root: root).item(id, unlocked: false)
+        XCTAssertNotNil(restored?.completedAt)
+        XCTAssertNotNil(restored?.lastReadAt)
+        try store.move(id, privateSpace: true, unlocked: true)
+        XCTAssertThrowsError(try store.markRead(id, unlocked: false))
+    }
+
     func testUpdatePreservesProgressAndProtectionAndTrashRestoresOrdinary() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -140,6 +226,9 @@ import UIKit
         XCTAssertEqual(decoded.height, 2560)
         let cover = try await MangaImageLoader.shared.decode(file: file, limit: 240)
         XCTAssertEqual(cover.height, 240)
+        let shelf = try await MangaImageLoader.shared.decode(file: file, limit: 240, cover: true)
+        XCTAssertEqual(shelf.width, 240)
+        XCTAssertEqual(shelf.height, 320)
     }
 
     func testReadingCacheRetainsImageAndGeometryWhenPixelsAreEvicted() {

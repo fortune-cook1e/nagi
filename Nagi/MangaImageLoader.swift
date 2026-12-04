@@ -20,14 +20,14 @@ actor MangaImageLoader {
         session = URLSession(configuration: config)
     }
 
-    func load(_ request: URLRequest, limit: Int, reading: Bool = false) async throws -> CGImage {
+    func load(_ request: URLRequest, limit: Int, reading: Bool = false, cover: Bool = false) async throws -> CGImage {
         guard let url = request.url else { throw URLError(.badURL) }
         let context = url.absoluteString + (request.value(forHTTPHeaderField: "Referer") ?? "") + (request.value(forHTTPHeaderField: "Cookie") ?? "")
         let name = SHA256.hash(data: Data(context.utf8)).map { String(format: "%02x", $0) }.joined()
         let cached = readingDirectory.appendingPathComponent(name)
         if reading, FileManager.default.fileExists(atPath: cached.path) {
             do {
-                let image = try decode(file: cached, limit: limit, reading: true)
+                let image = try decode(file: cached, limit: limit, reading: true, cover: cover)
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cached.path)
                 return image
             } catch is CancellationError { throw CancellationError() }
@@ -42,7 +42,7 @@ actor MangaImageLoader {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        let image = try decode(file: file, limit: limit, reading: reading)
+        let image = try decode(file: file, limit: limit, reading: reading, cover: cover)
         if reading {
             try? FileManager.default.createDirectory(at: readingDirectory, withIntermediateDirectories: true)
             if !FileManager.default.fileExists(atPath: cached.path) {
@@ -114,7 +114,7 @@ actor MangaImageLoader {
         else { waiting.removeFirst().continuation.resume() }
     }
 
-    func decode(file: URL, limit: Int, reading: Bool = false) throws -> CGImage {
+    func decode(file: URL, limit: Int, reading: Bool = false, cover: Bool = false) throws -> CGImage {
         try Task.checkCancellation()
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
         guard let size = attributes[.size] as? NSNumber, size.intValue <= 25_000_000 else {
@@ -124,7 +124,7 @@ actor MangaImageLoader {
             throw URLError(.cannotDecodeContentData)
         }
         var maximumDimension = limit
-        if reading {
+        if reading || cover {
             guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let rawWidth = properties[kCGImagePropertyPixelWidth] as? NSNumber,
                   let rawHeight = properties[kCGImagePropertyPixelHeight] as? NSNumber else {
@@ -146,6 +146,12 @@ actor MangaImageLoader {
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { throw URLError(.cannotDecodeContentData) }
+        if cover {
+            let width = min(CGFloat(image.width), CGFloat(image.height) * 0.75)
+            let crop = CGRect(x: (CGFloat(image.width) - width) / 2, y: 0, width: width, height: width / 0.75).integral
+            guard let cropped = image.cropping(to: crop) else { throw URLError(.cannotDecodeContentData) }
+            return cropped
+        }
         return image
     }
 }

@@ -12,12 +12,14 @@ struct MangaImage: View {
     @State private var failed = false
     @State private var retry = 0
     @State private var ratio: CGFloat?
-    private var cacheKey: String { source.absoluteString + "|" + url.absoluteString + (thumbnail ? "|thumb" : "|reading") }
+    var onLoaded: () -> Void = {}
+    private var cacheKey: String { source.absoluteString + "|" + url.absoluteString + (cacheCover ? "|cover" : thumbnail ? "|thumb" : "|reading") }
     private var displayRatio: CGFloat? { ratio ?? MangaReadingCache.shared.ratio(key: cacheKey) }
     private func display(_ value: UIImage) {
         MangaReadingCache.shared.insert(value, key: cacheKey)
         ratio = value.size.width / value.size.height
         image = value
+        onLoaded()
     }
     var body: some View {
         Group {
@@ -43,13 +45,13 @@ struct MangaImage: View {
             do {
                 let offline = library.manga.offlineURL(image: url, source: source)
                 if FileManager.default.fileExists(atPath: offline.path) {
-                    let decoded = try await MangaImageLoader.shared.decode(file: offline, limit: thumbnail ? 240 : 1800, reading: !thumbnail)
+                    let decoded = try await MangaImageLoader.shared.decode(file: offline, limit: thumbnail ? 240 : 1800, reading: !thumbnail, cover: cacheCover)
                     try Task.checkCancellation()
                     display(UIImage(cgImage: decoded))
                     return
                 }
                 let cover = MangaStore.coverURL(image: url, source: source)
-                if cacheCover, let cached = UIImage(contentsOfFile: cover.path) {
+                if cacheCover, let cached = UIImage(contentsOfFile: cover.path), abs(cached.size.width / cached.size.height - 0.75) < 0.02 {
                     display(cached)
                     return
                 }
@@ -62,7 +64,7 @@ struct MangaImage: View {
                     return (host == domain || host.hasSuffix("." + domain)) && url.path.hasPrefix($0.path) && (!$0.isSecure || url.scheme == "https")
                 }
                 for (key, value) in HTTPCookie.requestHeaderFields(with: scoped) { request.setValue(value, forHTTPHeaderField: key) }
-                let decoded = try await MangaImageLoader.shared.load(request, limit: thumbnail ? 240 : 1800, reading: !thumbnail)
+                let decoded = try await MangaImageLoader.shared.load(request, limit: thumbnail ? 240 : 1800, reading: !thumbnail, cover: cacheCover)
                 try Task.checkCancellation()
                 let result = UIImage(cgImage: decoded)
                 display(result)
@@ -79,120 +81,185 @@ struct MangaImage: View {
 }
 
 struct MangaCollectionView: View {
+    @Environment(\.dismiss) private var dismiss
     let store: MangaStore
     let library: LibraryModel
     let onSource: (URL) -> Void
-    var onEnablePrivate: (UUID) -> Void = { _ in }
-    @State private var selected: MangaChapter?
-    @State private var deleting: MangaChapter?
-    @State private var folded: Set<String> = []
+    let onEnablePrivate: (UUID) -> Void
+    @State private var navigation: MangaNavigationState
+    @State private var menuChapter: MangaChapter?
+    @State private var showingActions = false
+    @State private var actionError: String?
+    @State private var shelfGroups: [String] = []
+
+    init(store: MangaStore, library: LibraryModel, onSource: @escaping (URL) -> Void,
+         onEnablePrivate: @escaping (UUID) -> Void = { _ in }, initialSeries: String? = nil, initialReaderID: UUID? = nil, initialRoute: MangaRoute? = nil) {
+        self.store = store; self.library = library; self.onSource = onSource; self.onEnablePrivate = onEnablePrivate
+        var initial = MangaNavigationState(series: initialSeries, readerID: initialReaderID)
+        if let initialRoute { initial.root = initialRoute }
+        _navigation = State(initialValue: initial)
+    }
     private var chapters: [MangaChapter] { store.items(privateSpace: library.showingPrivate, unlocked: library.vault.isUnlocked) }
-    private func key(_ c: MangaChapter) -> String { c.book + " · " + (c.pageURL.host ?? "") }
+    private func key(_ chapter: MangaChapter) -> String { chapter.book + " · " + (chapter.pageURL.host ?? "") }
     private var groups: [String] {
         var seen = Set<String>()
         return chapters.map(key).filter { seen.insert($0).inserted }
     }
+    private func recent(_ group: String) -> Date {
+        chapters.filter { key($0) == group }.map { $0.lastReadAt ?? $0.updatedAt }.max() ?? .distantPast
+    }
+    private func peers(_ group: String) -> [MangaChapter] {
+        chapters.filter { key($0) == group }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+    private func resumeChapter(_ group: String) -> MangaChapter? {
+        let sorted = peers(group)
+        if let latest = sorted.filter({ $0.lastReadAt != nil }).max(by: { ($0.lastReadAt ?? .distantPast) < ($1.lastReadAt ?? .distantPast) }) {
+            if latest.completedAt == nil { return latest }
+            return sorted.first { $0.completedAt == nil && $0.title.localizedStandardCompare(latest.title) == .orderedDescending } ?? latest
+        }
+        return sorted.first
+    }
     var body: some View {
-        Group {
-            if store.loadFailed {
-                VStack(spacing: 18) {
-                    NagiIconView(.circleAlert, size: 48)
-                        .foregroundStyle(NagiStyle.secondary)
-                        .accessibilityHidden(true)
-                    Text("无法读取漫画收藏，原记录已保留。")
-                        .font(.subheadline)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if chapters.isEmpty {
-                VStack(spacing: 18) {
-                    NagiIconView(.image, size: 48)
-                        .foregroundStyle(NagiStyle.accent)
-                        .accessibilityHidden(true)
-                    Text("暂无漫画收藏")
-                        .font(.title3.weight(.medium))
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List {
-                    ForEach(groups, id: \.self) { group in
-                        Section {
-                            Button {
-                                if !folded.insert(group).inserted { folded.remove(group) }
-                            } label: {
-                                HStack { NagiIconView(folded.contains(group) ? .chevronRight : .list); Text(chapters.first { key($0) == group }?.book ?? group) }
-                            }
-                            if !folded.contains(group) {
-                                ForEach(chapters.filter { key($0) == group }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }) { c in
-                                    Button { selected = c } label: {
-                                        HStack(spacing: 12) {
-                                            MangaImage(url: c.images[0], source: c.pageURL, thumbnail: true, cacheCover: true)
-                                                .frame(width: 56, height: 74).clipped()
-                                            VStack(alignment: .leading, spacing: 5) {
-                                                Text(c.title.isEmpty ? c.book : c.title).foregroundStyle(.primary)
-                                                Text("读到 \(c.position) / \(c.images.count) 页").font(.caption)
-                                            if store.offlineCount(c) > 0 {
-                                                Text(store.offlineCount(c) == c.images.count ? "已离线" : "\(store.downloading.contains(c.id) ? "下载中" : "已暂停") · \(store.offlineCount(c))/\(c.images.count)").font(.caption)
-                                            }
-                                                Text(c.pageURL.host ?? "").font(.caption2)
-                                            }
-                                            .foregroundStyle(NagiStyle.secondary)
-                                            Spacer()
-                                        }
-                                    }
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        Button(role: .destructive) { deleting = c } label: { NagiIconLabel(title: "删除", icon: .trash) }
-                                        Button { onSource(c.pageURL) } label: { NagiIconLabel(title: "原网页", icon: .globe) }
-                                        Button {
-                                            if library.vault.enabled {
-                                                perform { try store.move(c.id, privateSpace: !c.isPrivate, unlocked: library.vault.isUnlocked) }
-                                            } else { onEnablePrivate(c.id) }
-                                        } label: {
-                                                NagiIconLabel(title: c.isPrivate ? "移出私密" : "移入私密", icon: .lock)
-                                            }
-                                    }
-                                }
-                            }
-                        }
-                        .listRowBackground(NagiStyle.background)
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-            }
+        NavigationStack(path: $navigation.path) {
+            route(navigation.root)
+                .navigationDestination(for: MangaRoute.self) { route($0) }
         }
         .background(NagiStyle.background)
-        .alert("删除这一话？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
-            Button("删除", role: .destructive) {
-                if let c = deleting { perform { try store.trash(c.id, unlocked: library.vault.isUnlocked) } }
-                deleting = nil
-            }
-            Button("取消", role: .cancel) { deleting = nil }
-        } message: { Text("移入回收站，保留 7 天。") }
+        .overlay(alignment: .top) { NagiFeedbackView(feedback: library.feedback) }
+        .overlay(alignment: .bottom) { CollectionUndoView() }
+        .onAppear { shelfGroups = groups.sorted { recent($0) > recent($1) } }
+        .onChange(of: Set(groups)) { _, _ in shelfGroups = groups.sorted { recent($0) > recent($1) } }
+        .onChange(of: navigation.path) { _, value in library.mangaDetailOpen = !value.isEmpty }
+        .onDisappear { library.mangaDetailOpen = false }
         .onChange(of: library.mangaReadingID) { _, id in
-            if selected == nil, let id, let c = store.item(id, unlocked: library.vault.isUnlocked) {
-                selected = c
-                library.mangaReadingID = nil
-            }
+            guard let id, store.item(id, unlocked: library.vault.isUnlocked) != nil else { return }
+            library.mangaReadingID = nil
+            navigation.read(id)
         }
-        .onAppear {
-            if let id = library.mangaReadingID {
-                selected = store.item(id, unlocked: library.vault.isUnlocked)
-                library.mangaReadingID = nil
-            }
+        .onChange(of: store.downloadError) { _, message in
+            if let message { actionError = message; store.downloadError = nil }
         }
-        .fullScreenCover(item: $selected, onDismiss: {
-            if let id = library.mangaReadingID {
-                library.mangaReadingID = nil
-                selected = store.item(id, unlocked: library.vault.isUnlocked)
-            }
-        }) { c in
-            MangaReaderView(id: c.id, store: store, library: library, onSource: onSource)
+        .alert("操作未完成", isPresented: Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })) {
+            Button("知道了", role: .cancel) { actionError = nil }
+        } message: { Text(actionError ?? "") }
+        .nagiActions(isPresented: $showingActions, title: menuChapter.map { $0.book + ($0.title.isEmpty ? "" : " · " + $0.title) } ?? "章节",
+            icon: .image, isPrivate: menuChapter?.isPrivate ?? false, actions: chapterActions)
+    }
+    @ViewBuilder private func route(_ route: MangaRoute) -> some View {
+        switch route {
+        case .shelf:
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 16) {
+                    ForEach(shelfGroups, id: \.self) { group in
+                        if let chapter = peers(group).first {
+                            Button { navigation.path.append(.chapters(group)) } label: {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    MangaImage(url: chapter.images[0], source: chapter.pageURL, thumbnail: true, cacheCover: true)
+                                        .aspectRatio(0.75, contentMode: .fit).clipped()
+                                    Text(chapter.book).font(.subheadline.weight(.semibold)).padding(12)
+                                }.background(NagiStyle.surface).clipShape(NagiShape.card())
+                            }.buttonStyle(NagiPressStyle())
+                        }
+                    }
+                }.padding(18)
+            }.background(NagiStyle.background).navigationTitle("漫画").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .topBarLeading) { Button { dismiss() } label: { NagiIconView(.chevronLeft).frame(width: 44, height: 44) }.accessibilityLabel("返回主场") } }
+        case .chapters(let group):
+            chapterList(group)
+        case .reader(let id):
+            MangaReaderView(id: id, store: store, library: library, onSource: onSource,
+                onClose: {
+                    if navigation.path.isEmpty { dismiss() } else { navigation.path.removeLast() }
+                }, onNext: { navigation.read($0) })
+                .id(id).toolbar(.hidden, for: .navigationBar)
         }
     }
+    private func chapterList(_ group: String) -> some View {
+        let items = peers(group)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                if let first = items.first {
+                    HStack(spacing: 18) {
+                        MangaImage(url: first.images[0], source: first.pageURL, thumbnail: true, cacheCover: true)
+                            .frame(width: 94, height: 126).clipped().clipShape(RoundedRectangle(cornerRadius: 20))
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(first.pageURL.host ?? "").font(.caption).foregroundStyle(NagiStyle.secondary)
+                            Text(first.book).font(.title2.weight(.semibold))
+                            Text("\(items.count) 个已收藏章节").font(.caption).foregroundStyle(NagiStyle.secondary)
+                        }
+                    }
+                    if let resume = resumeChapter(group) {
+                        Button { navigation.read(resume.id) } label: {
+                            HStack(spacing: 9) { NagiIconView(.play, size: 20); Text("继续阅读 · " + (resume.title.isEmpty ? resume.book : resume.title)) }
+                                .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 52)
+                                .background(NagiMood.coral.pillBackground, in: RoundedRectangle(cornerRadius: 18))
+                        }.buttonStyle(NagiPressStyle())
+                    }
+                    LazyVStack(spacing: 10) {
+                        ForEach(items) { chapter in
+                            NagiCardButton(action: { navigation.read(chapter.id) }, onHold: { menuChapter = chapter; showingActions = true }, holdIsPresented: showingActions) {
+                                HStack(spacing: 12) {
+                                    MangaImage(url: chapter.images[0], source: chapter.pageURL, thumbnail: true, cacheCover: true)
+                                        .frame(width: 42, height: 54).clipped().clipShape(RoundedRectangle(cornerRadius: 9))
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Text(chapter.title.isEmpty ? chapter.book : chapter.title).font(.subheadline.weight(.semibold))
+                                        Text(chapter.completedAt != nil ? "已读完" : chapter.lastReadAt != nil ? "阅读中" : "未读").font(.caption).foregroundStyle(NagiStyle.secondary)
+                                    }
+                                    Spacer()
+                                    if store.offlineCount(chapter) > 0 { NagiIconView(.circleArrowDown, size: 17).foregroundStyle(NagiStyle.accent).accessibilityLabel("已离线保存") }
+                                    if chapter.isPrivate { NagiIconView(.lock, size: 15) }
+                                    NagiIconView(.chevronRight, size: 17).foregroundStyle(NagiStyle.secondary)
+                                }.padding(12).frame(minHeight: 82).background(NagiStyle.surface, in: RoundedRectangle(cornerRadius: 20))
+                            }
+                        }
+                    }
+                } else {
+                    Text(store.loadFailed ? "无法读取漫画收藏，原记录已保留。" : "暂无收藏章节")
+                        .foregroundStyle(NagiStyle.secondary).frame(maxWidth: .infinity, minHeight: 240)
+                }
+            }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 32)
+        }.foregroundStyle(NagiStyle.primaryText).background(NagiStyle.background)
+            .navigationTitle(items.first?.book ?? "章节").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if navigation.path.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { dismiss() } label: { NagiIconView(.chevronLeft).frame(width: 44, height: 44) }.accessibilityLabel("返回书架")
+                    }
+                }
+            }
+    }
+    private var chapterActions: [NagiAction] {
+        guard let chapter = menuChapter else { return [] }
+        var actions = [
+            NagiAction(title: "查看原网页", icon: .globe) { onSource(chapter.pageURL) },
+            NagiAction(title: chapter.isPrivate ? "移出私密" : "移入私密", icon: chapter.isPrivate ? .lockKeyholeOpen : .lock) {
+                if library.vault.enabled {
+                    perform {
+                        try store.move(chapter.id, privateSpace: !chapter.isPrivate, unlocked: library.vault.isUnlocked)
+                        library.feedback.show(chapter.isPrivate ? "已移出私密" : "已移入私密")
+                    }
+                } else { onEnablePrivate(chapter.id) }
+            }
+        ]
+        let count = store.offlineCount(chapter), downloading = store.downloading.contains(chapter.id)
+        if count < chapter.images.count || downloading {
+            actions.append(NagiAction(title: downloading ? "暂停离线下载" : count > 0 ? "继续离线下载" : "离线下载", icon: downloading ? .pause : .circleArrowDown) {
+                store.toggleDownload(chapter.id, unlocked: library.vault.isUnlocked)
+                library.feedback.show(downloading ? "已暂停下载" : "已开始离线下载")
+            })
+        }
+        if count > 0 {
+            actions.append(NagiAction(title: "移除离线下载", icon: .circleMinus, confirmation: "保留章节收藏与阅读记录。") {
+                perform { try store.removeOffline(chapter); library.feedback.show("已移除离线下载") }
+            })
+        }
+        actions.append(NagiAction(title: "删除该章", icon: .trash, placement: .destructive, confirmation: "移入回收站，7 天内可以恢复。") {
+            perform { try store.trash(chapter.id, unlocked: library.vault.isUnlocked) }
+        })
+        return actions
+    }
     private func perform(_ action: () throws -> Void) {
-        do { try action() } catch { library.errorMessage = "操作未完成，请重试。" }
+        do { try action() } catch { actionError = "操作未完成，请重试。" }
     }
 }
 
@@ -201,12 +268,15 @@ struct MangaReaderView: View {
     let store: MangaStore
     let library: LibraryModel
     let onSource: (URL) -> Void
+    var onClose: (() -> Void)? = nil
+    var onNext: ((UUID) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var navigation = MangaReadingNavigation(page: 1)
     private var position: Int? { navigation.page }
     @State private var chrome = false
     @State private var scrollOffset: CGFloat = 0
+    @State private var loadedPages: Set<URL> = []
     @State private var removeDownload = false
     @State private var error: String?
     @State private var zoom: CGFloat = 1
@@ -220,8 +290,10 @@ struct MangaReaderView: View {
                     if c.mode == "scroll" {
                         MangaVerticalReader(chapter: c, requestedPage: navigation.seekPage, requestID: navigation.requestID,
                             nextChapter: nextSavedChapter(c),
-                            onNext: { dismiss(); library.mangaReadingID = $0 },
-                            onPage: { navigation.observe($0) }, onOffset: { scrollOffset = $0 })
+                            onNext: { id in
+                                if let onNext { onNext(id) } else { dismiss(); library.mangaReadingID = id }
+                            },
+                            onPage: { navigation.observe($0) }, onRead: { markRead() }, onOffset: { scrollOffset = $0 })
                             .equatable()
                             .id(c.id)
                     } else {
@@ -237,7 +309,7 @@ struct MangaReaderView: View {
                 .overlay(alignment: .top) {
                     if chrome {
                         HStack {
-                            Button { dismiss() } label: { NagiIconView(.chevronLeft).frame(width: 44, height: 44) }
+                            Button { if let onClose { onClose() } else { dismiss() } } label: { NagiIconView(.chevronLeft).frame(width: 44, height: 44) }
                             VStack(alignment: .leading) { Text(c.book).font(.subheadline); Text(c.title).font(.caption) }.lineLimit(1)
                             Spacer()
                             Menu {
@@ -295,9 +367,12 @@ struct MangaReaderView: View {
                     }
                     Button("取消", role: .cancel) {}
                 } message: { Text("保留收藏与阅读进度。") }
-                .onAppear { navigation.observe(c.position) }
-                .onChange(of: navigation.page) { _, _ in save(c, mode: c.mode) }
-            } else { Color.black.onAppear { dismiss() } }
+                .onAppear { library.stageReadingID = c.id; navigation.observe(c.position); save(c, mode: c.mode) }
+                .onChange(of: navigation.page) { _, _ in
+                    save(c, mode: c.mode)
+                    if c.mode != "scroll", navigation.page == c.images.count, let last = c.images.last, loadedPages.contains(last) { markRead() }
+                }
+            } else { Color.black.onAppear { if let onClose { onClose() } else { dismiss() } } }
         }
         .preferredColorScheme(.dark).tint(NagiStyle.accent)
         .statusBarHidden(true)
@@ -308,10 +383,13 @@ struct MangaReaderView: View {
         } message: { Text(error ?? "") }
     }
     private func page(_ c: MangaChapter, _ i: Int) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 0) {
             Group {
                 if c.mode == "scroll" || abs((i + 1) - (position ?? c.position)) <= 1 {
-                    MangaImage(url: c.images[i], source: c.pageURL)
+                    MangaImage(url: c.images[i], source: c.pageURL, onLoaded: {
+                        loadedPages.insert(c.images[i])
+                        if i + 1 == c.images.count, position == c.images.count { markRead() }
+                    })
                 } else {
                     Color.clear.frame(minHeight: 180)
                 }
@@ -321,6 +399,10 @@ struct MangaReaderView: View {
                     .onEnded { zoom = min(max(1, zoom * $0.magnification), 3) })
 
         }.clipped().onDisappear { zoom = 1 }
+    }
+    private func markRead() {
+        do { try store.markRead(id, unlocked: library.vault.isUnlocked) }
+        catch { self.error = "未能保存阅读状态，请重试。" }
     }
     private func nextSavedChapter(_ c: MangaChapter) -> MangaChapter? {
         let peers = store.items(privateSpace: c.isPrivate, unlocked: library.vault.isUnlocked)
@@ -353,7 +435,7 @@ struct MangaPreviewView: View {
                         TextField("章节（选填）", text: $draft.title).textFieldStyle(.roundedBorder)
                     }
                     Text("已识别 \(draft.images.count) 页 · 已选 \(draft.images.count - excluded.count) 页").font(.subheadline)
-                    Text("请核对本话页序及完整性。未加载或分散在其他网页的图片可能尚未识别。").font(.caption).foregroundStyle(.secondary)
+                    Text(draft.incomplete ? "可能不完整，可继续浏览原网页后再次收藏补全。请核对图片顺序。" : "已收集完整章节，请核对图片顺序。").font(.caption).foregroundStyle(.secondary)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
                         ForEach(Array(draft.images.enumerated()), id: \.offset) { i, url in
                             Button {
@@ -380,7 +462,7 @@ struct MangaPreviewView: View {
                     } else { Spacer() }
                     Button(existing == nil ? "收藏这一话" : "更新章节") {
                         do {
-                            let id = try store.save(page: draft.page, book: draft.book, title: draft.title, images: draft.images.filter { !excluded.contains($0) })
+                            let id = try store.save(page: draft.page, book: draft.book, title: draft.title, images: draft.images.filter { !excluded.contains($0) }, pageNumbers: draft.pageNumbers)
                             onSaved(id)
                             dismiss()
                         }
@@ -423,21 +505,20 @@ private struct MangaVerticalReader: View, Equatable {
     let nextChapter: MangaChapter?
     let onNext: (UUID) -> Void
     let onPage: (Int) -> Void
+    let onRead: () -> Void
     let onOffset: (CGFloat) -> Void
     @State private var didRestore = false
+    @State private var markedRead = false
+    @State private var viewportHeight: CGFloat = 0
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.chapter.id == rhs.chapter.id && lhs.chapter.images == rhs.chapter.images && lhs.requestID == rhs.requestID && lhs.nextChapter?.id == rhs.nextChapter?.id
     }
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 6) {
+                LazyVStack(spacing: 0) {
                     ForEach(chapter.images.indices, id: \.self) { i in
-                        MangaVerticalPage(image: chapter.images[i], source: chapter.pageURL)
-                            .background(GeometryReader { geometry in
-                                Color.clear.preference(key: MangaPageFrames.self,
-                                    value: [i + 1: geometry.frame(in: .named("mangaScroll"))])
-                            })
+                        MangaVerticalPage(image: chapter.images[i], source: chapter.pageURL, page: i + 1)
                             .id(i + 1)
                     }
                     if let nextChapter {
@@ -449,9 +530,19 @@ private struct MangaVerticalReader: View, Equatable {
                     Color.clear.preference(key: MangaScrollOffset.self, value: geometry.frame(in: .named("mangaScroll")).minY)
                 })
             }
+            .background(GeometryReader { viewport in
+                Color.clear.onAppear { viewportHeight = viewport.size.height }
+                    .onChange(of: viewport.size.height) { _, value in viewportHeight = value }
+            })
             .coordinateSpace(name: "mangaScroll")
             .onPreferenceChange(MangaScrollOffset.self, perform: onOffset)
             .onPreferenceChange(MangaPageFrames.self) { frames in
+                guard didRestore else { return }
+                if let last = frames[chapter.images.count], last.height > 0, last.maxY > 0,
+                   last.maxY <= viewportHeight, !markedRead {
+                    markedRead = true
+                    onRead()
+                }
                 if let page = frames.filter({ $0.value.maxY > 0 }).min(by: { $0.value.minY < $1.value.minY })?.key {
                     onPage(page)
                 }
@@ -471,10 +562,16 @@ private struct MangaVerticalReader: View, Equatable {
 private struct MangaVerticalPage: View {
     let image: URL
     let source: URL
+    let page: Int
+    @State private var loaded = false
     @State private var zoom: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
     var body: some View {
-        MangaImage(url: image, source: source)
+        MangaImage(url: image, source: source, onLoaded: { loaded = true })
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: MangaPageFrames.self,
+                    value: loaded ? [page: geometry.frame(in: .named("mangaScroll"))] : [:])
+            })
             .scaleEffect(zoom * pinch)
             .gesture(MagnifyGesture().updating($pinch) { value, state, _ in state = value.magnification }
                 .onEnded { zoom = min(max(1, zoom * $0.magnification), 3) })

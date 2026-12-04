@@ -15,6 +15,9 @@ struct MangaChapter: Codable, Identifiable, Equatable, Sendable {
     var updatedAt = Date()
     var isPrivate = false
     var deletedAt: Date?
+    var lastReadAt: Date?
+    var completedAt: Date?
+    var imageNumbers: [String: Int]?
 }
 
 @MainActor @Observable final class MangaStore {
@@ -118,7 +121,7 @@ struct MangaChapter: Codable, Identifiable, Equatable, Sendable {
     func item(_ id: UUID, unlocked: Bool) -> MangaChapter? {
         records.first { $0.id == id && $0.deletedAt == nil && (!$0.isPrivate || unlocked) }
     }
-    @discardableResult func save(page: URL, book: String, title: String, images: [URL]) throws -> UUID {
+    @discardableResult func save(page: URL, book: String, title: String, images: [URL], pageNumbers: [String: Int] = [:]) throws -> UUID {
         let pages = Array(NSOrderedSet(array: images).compactMap { $0 as? URL })
         guard BrowserAddress.isBrowsableURL(page), !pages.isEmpty, pages.count <= 1000,
               pages.allSatisfy(BrowserAddress.isBrowsableURL), !book.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CocoaError(.validationMissingMandatoryProperty) }
@@ -131,21 +134,44 @@ struct MangaChapter: Codable, Identifiable, Equatable, Sendable {
             }
             copy[index].book = book.trimmingCharacters(in: .whitespacesAndNewlines)
             copy[index].title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            // A partial refresh cannot discard pages already collected.
-            if pages.count >= copy[index].images.count { copy[index].images = pages }
-            copy[index].position = min(copy[index].position, copy[index].images.count)
+            let previous = copy[index]
+            let readImage = previous.images[min(max(0, previous.position - 1), previous.images.count - 1)]
+            var merged = previous.images
+            for (offset, page) in pages.enumerated() where !merged.contains(page) {
+                if let next = pages.dropFirst(offset + 1).first(where: { merged.contains($0) }), let anchor = merged.firstIndex(of: next) {
+                    merged.insert(page, at: anchor)
+                } else { merged.append(page) }
+            }
+            guard merged.count <= 1000 else { throw CocoaError(.validationMissingMandatoryProperty) }
+            var numbers = previous.imageNumbers ?? [:]
+            for (url, number) in pageNumbers where merged.contains(where: { $0.absoluteString == url }) && (0...1000).contains(number) { numbers[url] = number }
+            if merged.allSatisfy({ numbers[$0.absoluteString] != nil }), Set(merged.compactMap { numbers[$0.absoluteString] }).count == merged.count {
+                merged.sort { numbers[$0.absoluteString]! < numbers[$1.absoluteString]! }
+            }
+            copy[index].imageNumbers = numbers
+            copy[index].images = merged
+            copy[index].position = (merged.firstIndex(of: readImage) ?? 0) + 1
+            if merged != previous.images { copy[index].completedAt = nil }
             copy[index].updatedAt = .now
             try commit(copy)
             return copy[index].id
         }
-        let record = MangaChapter(pageURL: page, book: book.trimmingCharacters(in: .whitespacesAndNewlines), title: title.trimmingCharacters(in: .whitespacesAndNewlines), images: pages)
+        var record = MangaChapter(pageURL: page, book: book.trimmingCharacters(in: .whitespacesAndNewlines), title: title.trimmingCharacters(in: .whitespacesAndNewlines), images: pages)
+        record.imageNumbers = pageNumbers.filter { key, value in pages.contains(where: { $0.absoluteString == key }) && (0...1000).contains(value) }
         try commit(copy + [record])
         return record.id
     }
     func progress(_ id: UUID, page: Int, mode: String, unlocked: Bool) throws {
         try change(id, unlocked: unlocked) {
+            $0.lastReadAt = .now
             $0.position = min(max(1, page), $0.images.count)
             $0.mode = ["scroll", "ltr", "rtl"].contains(mode) ? mode : "scroll"
+        }
+    }
+    func markRead(_ id: UUID, unlocked: Bool) throws {
+        try change(id, unlocked: unlocked) {
+            $0.completedAt = $0.completedAt ?? .now
+            $0.lastReadAt = .now
         }
     }
     func move(_ id: UUID, privateSpace: Bool, unlocked: Bool) throws {
@@ -153,8 +179,16 @@ struct MangaChapter: Codable, Identifiable, Equatable, Sendable {
         try change(id, unlocked: unlocked) { $0.isPrivate = privateSpace }
     }
     func trash(_ id: UUID, unlocked: Bool) throws {
+        let original = item(id, unlocked: unlocked)
         downloadTasks[id]?.cancel()
-        try change(id, unlocked: unlocked) { $0.deletedAt = .now }
+        let now = Date.now
+        try change(id, unlocked: unlocked) { $0.deletedAt = now }
+        if let original, !original.isPrivate {
+            CollectionUndo.shared.offer(title: original.title.isEmpty ? original.book : original.title) { [weak self] in
+                guard let self, self.records.contains(where: { $0.id == id && !$0.isPrivate && $0.deletedAt == now }) else { throw CocoaError(.fileNoSuchFile) }
+                try self.restore(id, unlocked: true)
+            }
+        }
     }
     func restore(_ id: UUID, unlocked: Bool) throws {
         guard unlocked else { throw CocoaError(.fileReadNoPermission) }
