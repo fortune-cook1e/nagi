@@ -2,7 +2,7 @@
 
 For exact behavior and confirmation exceptions, use [product rules](product-rules.md).
 
-- **Consistent controls:** use Phosphor Regular icons for functional controls. Keep optical size, touch targets and spacing consistent within each toolbar. Native action labels must receive bounded template images because system controls can ignore SwiftUI sizing modifiers. Check safe areas in portrait and landscape; no accidental gaps, clipping or panel overlap.
+- **Consistent controls:** use Phosphor Regular icons, with selected Fill assets for saved states for functional controls. Keep optical size, touch targets and spacing consistent within each toolbar. Native action labels must receive bounded template images because system controls can ignore SwiftUI sizing modifiers. Check safe areas in portrait and landscape; no accidental gaps, clipping or panel overlap.
 - **Frequent actions within reach:** keep playback's frequent actions at the bottom: transport on the left, timepoint saving and fullscreen on the right; quality immediately left of fullscreen. Put speed/display settings in More. Use consistent swipe actions for comparable lists. Browser navigation occupies one persistent bottom row; use the top-right video entry and library browser-return action instead of an app-wide tab bar.
 - **Empty collections:** center a meaningful icon and short title in the remaining content area on the page background; never render the empty message as a separated list row.
 - **Less text, clear meaning:** prefer recognizable icons with accessibility labels. Keep necessary labels for unfamiliar actions, errors and destructive choices; do not add redundant titles, unexplained counts or instructional filler.
@@ -14,4 +14,6 @@ For exact behavior and confirmation exceptions, use [product rules](product-rule
 
 ## Prototype boundary
 
-Get approval of a viewable prototype before adding a page, changing a main layout or introducing an interaction flow. Implementation of an approved design, explicit bug fixes and local size/spacing adjustments can proceed directly. If the fix requires changing the interaction contract, align with the user first. Do not infer agent UI-testing permission from prototype approval.
+For every UI or interaction change, update the existing [prototype.html](ui-redesign/prototype.html) first and obtain user approval before changing app UI. Keep this file as the shared reference; do not substitute separate mockups or images. Implement an approved design without reopening it. Prototype approval does not authorize agent browser/simulator interaction testing; follow the task-specific testing permission.
+
+- **Approved UI redesign reference:** see [Nagi 2.0 UI Redesign Reference](ui-redesign/README.md) ([prototype.html](ui-redesign/prototype.html), [design-board.png](ui-redesign/design-board.png)) for the approved visual system and layout direction. Unbuilt future modules shown in the prototype (`Personal Agent`, `Expense Ledger`, `Life Notes`) are architectural placeholders only and must not be implemented until explicitly requested.
