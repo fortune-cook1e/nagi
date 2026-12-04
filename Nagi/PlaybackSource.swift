@@ -16,12 +16,12 @@ struct PlaybackSource {
     private let onlinePrivate: Bool
     var isPrivate: Bool { localVideo?.isPrivate ?? onlinePrivate }
 
-    init(video: VideoFile) {
+    init(video: VideoFile, startPosition: Double? = nil) {
         localVideo = video
         url = video.url
         title = video.title
         asset = AVURLAsset(url: video.url)
-        startPosition = nil
+        self.startPosition = startPosition
         timepointIdentity = video.timepointKey
         pageURL = nil; cookieHost = ""; savedVideoID = nil; savedTimepointKey = nil; onlinePrivate = false; qualities = []
     }

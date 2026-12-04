@@ -64,7 +64,7 @@ struct TrashView: View {
                                         }
                                         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
                                         .listRowBackground(NagiStyle.background)
-                                        .listRowSeparatorTint(.white.opacity(0.08))
+                                        .listRowSeparatorTint(NagiStyle.hairline)
                                 }
                                 ForEach(mangaItems) { item in
                                     VStack(alignment: .leading) {
@@ -88,7 +88,7 @@ struct TrashView: View {
                                         }
                                         .listRowInsets(EdgeInsets(top: 0, leading: 24, bottom: 0, trailing: 24))
                                         .listRowBackground(NagiStyle.background)
-                                        .listRowSeparatorTint(.white.opacity(0.08))
+                                        .listRowSeparatorTint(NagiStyle.hairline)
                                 }
                             }
                             .listStyle(.plain).scrollContentBackground(.hidden)
@@ -116,7 +116,6 @@ struct TrashView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
         .tint(NagiStyle.accent)
         .alert(confirmation?.title ?? "", isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }), presenting: confirmation) { request in
             Button("取消", role: .cancel) { confirmation = nil }

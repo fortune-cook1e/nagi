@@ -70,8 +70,8 @@ final class TimepointThumbnailCapture {
 
 struct TimepointThumbnail: View {
     let url: URL?
-    var width: CGFloat = 88
-    var height: CGFloat = 52
+    var width: CGFloat? = 88
+    var height: CGFloat? = 52
     var cornerRadius: CGFloat = 7
     @State private var image: UIImage?
     var body: some View {

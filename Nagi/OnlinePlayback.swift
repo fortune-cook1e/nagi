@@ -17,7 +17,11 @@ extension LibraryModel {
     }
     func moveOnline(_ id: UUID) {
         guard vault.enabled else { return }
-        onlineOperation { try online.move(id, unlocked: vault.isUnlocked) }
+        guard let video = online.item(id, unlocked: vault.isUnlocked) else { return }
+        onlineOperation {
+            try online.move(id, unlocked: vault.isUnlocked)
+            feedback.show(video.isPrivate ? "已移出私密" : "已移入私密")
+        }
     }
     func trashOnline(_ id: UUID) {
         onlineOperation { try online.trash(id, unlocked: vault.isUnlocked); notice = "已移入回收站" }
@@ -102,7 +106,7 @@ extension LibraryModel {
             })
         let asset = prepared.asset
         let duration = prepared.duration
-        let start = video.position < duration - 0.5 ? video.position : 0
+        let start = selectedTimepoint.flatMap { $0.videoID == video.id.uuidString ? $0.time : nil } ?? (video.position < duration - 0.5 ? video.position : 0)
         return PlaybackSource(webURL: video.mediaURL, title: video.title, asset: asset, startPosition: start,
             pageURL: video.pageURL, cookieHost: video.cookieHost, savedVideoID: video.id,
             savedTimepointKey: video.timepointKey, isPrivate: video.isPrivate, qualities: video.qualities ?? [])

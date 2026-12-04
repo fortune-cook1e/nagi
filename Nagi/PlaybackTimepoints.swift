@@ -5,6 +5,7 @@ import Observation
 struct VideoTimepoint: Codable, Identifiable, Equatable, Sendable {
     var id: UUID = UUID()
     let time: Double
+    var createdAt: Date? = nil
     var hasThumbnail: Bool? = nil
 }
 
@@ -122,7 +123,7 @@ final class VideoTimepointStore {
         guard time.isFinite, time >= 0, time < Double(Int.max / 2) else { throw CocoaError(.fileReadCorruptFile) }
         var points = try load(key)
         if let existing = points.first(where: { $0.time.rounded(.down) == time.rounded(.down) }) { return (existing, false) }
-        let point = VideoTimepoint(time: time)
+        let point = VideoTimepoint(time: time, createdAt: .now)
         points.append(point)
         try persist(points.sorted { $0.time < $1.time }, key: key)
         return (point, true)

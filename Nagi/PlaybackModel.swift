@@ -73,7 +73,7 @@ final class PlaybackModel {
                 sourcePixelHeight = try? await loadQualityHeight(asset)
                 try Task.checkCancellation()
             }
-            let previousPosition = source.localVideo.map { history.position(for: $0) } ?? source.startPosition ?? 0
+            let previousPosition = source.startPosition ?? source.localVideo.map { history.position(for: $0) } ?? 0
             let saved = source.localVideo == nil ? min(previousPosition, max(0, duration - 0.01)) : previousPosition
             if saved > 0 && saved < duration - (source.localVideo == nil ? 0 : 0.5) {
                 _ = await player.seek(to: CMTime(seconds: saved, preferredTimescale: 600))

@@ -110,7 +110,14 @@ final class OnlineVideoStore {
         }
     }
     func trash(_ id: UUID, unlocked: Bool, now: Date = .now) throws {
+        let original = item(id, unlocked: unlocked)
         try change(id, unlocked: unlocked) { if $0.deletedAt == nil { $0.deletedAt = now } }
+        if let original, !original.isPrivate {
+            CollectionUndo.shared.offer(title: original.title) { [weak self] in
+                guard let self, self.records.contains(where: { $0.id == id && !$0.isPrivate && $0.deletedAt == now }) else { throw CocoaError(.fileNoSuchFile) }
+                try self.restore(id, unlocked: true)
+            }
+        }
     }
     func restore(_ id: UUID, unlocked: Bool) throws {
         guard unlocked else { throw CocoaError(.fileReadNoPermission) }

@@ -19,6 +19,10 @@ final class VideoFileStoreTests: XCTestCase {
         let store = VideoTimepointStore(root: root)
         let first = try store.add(key: "video", time: 20.2, allowed: true)
         XCTAssertTrue(first.inserted)
+        XCTAssertNotNil(first.point.createdAt)
+        let oldPoint = try JSONDecoder().decode(VideoTimepoint.self, from: Data("{\"id\":\"00000000-0000-0000-0000-000000000001\",\"time\":3}".utf8))
+        XCTAssertNil(oldPoint.createdAt)
+        XCTAssertEqual(VideoTimepointStore(root: root).points(key: "video", allowed: true).first?.createdAt, first.point.createdAt)
         XCTAssertFalse(try store.add(key: "video", time: 20.9, allowed: true).inserted)
         _ = try store.add(key: "video", time: 10, allowed: true)
         XCTAssertEqual(VideoTimepointStore(root: root).points(key: "video", allowed: true).map(\.time), [10, 20.2])
@@ -38,6 +42,18 @@ final class VideoFileStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
         try store.attachThumbnail(Data([4]), pointID: point.id, key: "video")
         XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
+    }
+
+    func testFragmentRemovalRetainsOtherPointsAndRejectsLockedAccess() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VideoTimepointStore(root: root)
+        let first = try store.add(key: "source", time: 12, allowed: true).point
+        let second = try store.add(key: "source", time: 30, allowed: true).point
+        XCTAssertThrowsError(try store.remove(pointID: first.id, key: "source", allowed: false))
+        XCTAssertEqual(store.points(key: "source", allowed: true).map(\.id), [first.id, second.id])
+        try store.remove(pointID: first.id, key: "source", allowed: true)
+        XCTAssertEqual(VideoTimepointStore(root: root).points(key: "source", allowed: true).map(\.id), [second.id])
     }
 
     func testUnreadableTimepointMetadataIsNotOverwrittenByAddingAnotherPoint() throws {

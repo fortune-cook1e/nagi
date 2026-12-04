@@ -55,7 +55,7 @@ struct PlaybackView: View {
 
     init(video: VideoFile, library: LibraryModel, onShake: @escaping () -> Void) {
         self.library = library
-        let source = PlaybackSource(video: video)
+        let source = PlaybackSource(video: video, startPosition: library.selectedTimepoint.flatMap { $0.videoID == video.id.absoluteString ? $0.time : nil })
         _scrubPreview = State(initialValue: ScrubPreviewModel(asset: source.asset))
         _timepointCapture = State(initialValue: TimepointThumbnailCapture(asset: source.asset, store: library.timepoints))
         _playback = State(initialValue: PlaybackModel(source: source, history: library.history))
@@ -550,7 +550,7 @@ struct PlaybackView: View {
                     Spacer(minLength: 8)
                     HStack(spacing: 0) {
                         let saved = timepoints.contains { $0.time.rounded(.down) == playback.position.rounded(.down) }
-                        iconButton(.bookmark, label: saved ? "当前时间点已收藏" : "收藏当前时间点", width: controlWidth, action: saveTimepoint)
+                        iconButton(saved ? .bookmarkFill : .bookmark, label: saved ? "当前时间点已收藏" : "收藏当前时间点", width: controlWidth, action: saveTimepoint)
                             .foregroundStyle(saved ? NagiStyle.accent : .white)
                             .disabled(!playback.isReady || !canAccessTimepoints || playback.errorMessage != nil || playback.isScrubbing)
                         if isWebPlayback {
